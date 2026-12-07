@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" width="1200" height="420" role="img" aria-label="StreamVault Platform Showcase">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070A10"/>
+      <stop offset="100%" stop-color="#0C1322"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#8B5CF6"/>
+    </linearGradient>
+    <linearGradient id="cardStroke" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0.35"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="420" rx="20" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="418" rx="19" fill="none" stroke="#FFFFFF" stroke-opacity="0.08"/>
+
+  <!-- Left Card: Desktop & Web Studio -->
+  <g transform="translate(28, 28)">
+    <rect width="558" height="364" rx="16" fill="#0E1525" stroke="url(#cardStroke)" stroke-width="1.2"/>
+    <text x="24" y="34" font-family="Segoe UI, Inter, sans-serif" font-size="14" font-weight="700" fill="#E2E8F0">Desktop &amp; Web Studio</text>
+    <rect x="444" y="16" width="90" height="24" rx="12" fill="#162238"/>
+    <text x="489" y="32" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="11" font-weight="600" fill="#22D3EE">FastAPI + EXE</text>
+
+    <!-- URL Bar -->
+    <rect x="24" y="54" width="414" height="42" rx="10" fill="#070A10" stroke="#FFFFFF" stroke-opacity="0.1"/>
+    <text x="40" y="80" font-family="Consolas, monospace" font-size="13" fill="#94A3B8">https://youtu.be/h_2LmulvZBA</text>
+    <rect x="448" y="54" width="86" height="42" rx="10" fill="url(#accent)"/>
+    <text x="491" y="80" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="700" fill="#04121A">Fetch</text>
+
+    <!-- Per-Codec Exact Size Selector -->
+    <text x="24" y="124" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="600" fill="#94A3B8">EXACT STREAM &amp; CODEC MATRIX</text>
+
+    <rect x="24" y="138" width="510" height="44" rx="10" fill="#132036" stroke="#22D3EE" stroke-opacity="0.6" stroke-width="1.2"/>
+    <text x="40" y="165" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="700" fill="#F8FAFC">1080p60 · AV1 (format_id 399)</text>
+    <text x="518" y="165" text-anchor="end" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="700" fill="#22D3EE">196.8 MB</text>
+
+    <rect x="24" y="190" width="510" height="44" rx="10" fill="#0B111E" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="40" y="217" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="600" fill="#CBD5E1">4K60 · VP9 (format_id 337)</text>
+    <text x="518" y="217" text-anchor="end" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="700" fill="#8B5CF6">16.02 GB</text>
+
+    <rect x="24" y="242" width="510" height="44" rx="10" fill="#0B111E" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="40" y="269" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="600" fill="#CBD5E1">1080p60 · H.264 (format_id 299)</text>
+    <text x="518" y="269" text-anchor="end" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="600" fill="#94A3B8">330.6 MB</text>
+
+    <!-- Combined Progress Bar -->
+    <text x="24" y="314" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="600" fill="#CBD5E1">Downloading · 196.8 MB / 196.8 MB</text>
+    <text x="534" y="314" text-anchor="end" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="700" fill="#10B981">100% · Taskbar Synced</text>
+    <rect x="24" y="326" width="510" height="8" rx="4" fill="#1E293B"/>
+    <rect x="24" y="326" width="510" height="8" rx="4" fill="url(#accent)"/>
+  </g>
+
+  <!-- Right Card: Standalone Android APK & Notification Shade -->
+  <g transform="translate(614, 28)">
+    <rect width="558" height="364" rx="16" fill="#0E1525" stroke="url(#cardStroke)" stroke-width="1.2"/>
+    <text x="24" y="34" font-family="Segoe UI, Inter, sans-serif" font-size="14" font-weight="700" fill="#E2E8F0">Standalone Android APK</text>
+
+    <rect x="386" y="16" width="148" height="24" rx="12" fill="#0B2922" stroke="#10B981" stroke-opacity="0.45"/>
+    <circle cx="401" cy="28" r="4" fill="#10B981"/>
+    <text x="412" y="32" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" font-weight="600" fill="#3DDC97">On-Device • Ready</text>
+
+    <!-- Notification Shade Card -->
+    <rect x="24" y="54" width="510" height="196" rx="14" fill="#070A10" stroke="#FFFFFF" stroke-opacity="0.1"/>
+    <!-- Rounded Thumbnail -->
+    <rect x="40" y="72" width="124" height="82" rx="10" fill="#172033"/>
+    <rect x="40" y="72" width="124" height="82" rx="10" fill="url(#accent)" opacity="0.22"/>
+    <rect x="48" y="80" width="44" height="20" rx="6" fill="#0F172A" stroke="#8B5CF6" stroke-opacity="0.7"/>
+    <text x="70" y="94" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">1080p</text>
+    <path d="M94 103 L116 115 L94 127 Z" fill="#E2E8F0" opacity="0.85"/>
+
+    <!-- Notification Telemetry -->
+    <text x="180" y="90" font-family="Segoe UI, Inter, sans-serif" font-size="14" font-weight="700" fill="#F8FAFC">4K Nature Documentary [HDR]</text>
+    <text x="180" y="112" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700" fill="#22D3EE">67% Downloaded • 12.5 MB/s</text>
+    <rect x="180" y="122" width="334" height="6" rx="3" fill="#1E293B"/>
+    <rect x="180" y="122" width="224" height="6" rx="3" fill="url(#accent)"/>
+    <text x="180" y="148" font-family="Segoe UI, Inter, sans-serif" font-size="11.5" fill="#94A3B8">804 MB / 1.20 GB  •  ETA 32s  •  Duration 18:42</text>
+
+    <!-- Vector Action Buttons -->
+    <g transform="translate(180, 174)">
+      <rect width="104" height="32" rx="8" fill="#172033" stroke="#FFFFFF" stroke-opacity="0.12"/>
+      <rect x="16" y="10" width="3.5" height="12" rx="1" fill="#E2E8F0"/>
+      <rect x="22" y="10" width="3.5" height="12" rx="1" fill="#E2E8F0"/>
+      <text x="36" y="21" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="600" fill="#E2E8F0">Pause</text>
+
+      <rect x="116" width="108" height="32" rx="8" fill="#29151E" stroke="#FF6B7A" stroke-opacity="0.35"/>
+      <path d="M132 11 L142 21 M142 11 L132 21" stroke="#FF6B7A" stroke-width="2" stroke-linecap="round"/>
+      <text x="152" y="21" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="600" fill="#FF6B7A">Cancel</text>
+    </g>
+
+    <!-- Bottom Android Engine Bar -->
+    <rect x="24" y="268" width="510" height="72" rx="12" fill="#0B111E" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="40" y="294" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="700" fill="#E2E8F0">youtubedl-android 0.18.1 · QuickJS · Aria2c · FFmpeg</text>
+    <text x="40" y="318" font-family="Segoe UI, Inter, sans-serif" font-size="12" fill="#94A3B8">Auto-saved to Downloads/StreamVault + MediaScanner indexed</text>
+  </g>
+</svg>

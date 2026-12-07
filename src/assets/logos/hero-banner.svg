@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="StreamVault Hero Banner">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070A10"/>
+      <stop offset="55%" stop-color="#0B111E"/>
+      <stop offset="100%" stop-color="#070A10"/>
+    </linearGradient>
+    <radialGradient id="cyanGlow" cx="18%" cy="22%" r="48%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violetGlow" cx="85%" cy="75%" r="50%">
+      <stop offset="0%" stop-color="#8B5CF6" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="emblemGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#8B5CF6"/>
+    </linearGradient>
+    <linearGradient id="borderGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.45"/>
+      <stop offset="50%" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#8B5CF6" stop-opacity="0.45"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#FFFFFF" stroke-opacity="0.035" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="320" rx="20" fill="url(#bgGrad)"/>
+  <rect width="1200" height="320" rx="20" fill="url(#grid)"/>
+  <rect width="1200" height="320" rx="20" fill="url(#cyanGlow)"/>
+  <rect width="1200" height="320" rx="20" fill="url(#violetGlow)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="19" fill="none" stroke="url(#borderGrad)" stroke-width="1.5"/>
+
+  <!-- Emblem -->
+  <g transform="translate(88, 92)">
+    <rect x="-8" y="-8" width="152" height="152" rx="36" fill="url(#emblemGrad)" opacity="0.16"/>
+    <rect width="136" height="136" rx="30" fill="#0B1220" stroke="url(#borderGrad)" stroke-width="1.5"/>
+    <rect x="16" y="16" width="104" height="104" rx="22" fill="url(#emblemGrad)"/>
+    <path d="M56 44 L96 68 L56 92 Z" fill="#04121A"/>
+  </g>
+
+  <!-- Typography -->
+  <text x="262" y="138" font-family="Segoe UI, Inter, -apple-system, Roboto, sans-serif" font-size="56" font-weight="800" letter-spacing="-1.2" fill="#F8FAFC">StreamVault</text>
+  <rect x="618" y="102" width="76" height="28" rx="14" fill="#132238" stroke="#22D3EE" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="656" y="121" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="700" fill="#22D3EE">v3.1.0</text>
+
+  <text x="262" y="178" font-family="Segoe UI, Inter, -apple-system, Roboto, sans-serif" font-size="20" font-weight="500" fill="#94A3B8">Exact-Size Cross-Platform Media Archiver — Web · Windows .exe · Standalone Android .apk</text>
+
+  <!-- Feature Pills -->
+  <g transform="translate(262, 208)">
+    <rect width="224" height="36" rx="18" fill="#0F172A" stroke="#22D3EE" stroke-opacity="0.4" stroke-width="1"/>
+    <circle cx="20" cy="18" r="5" fill="#10B981"/>
+    <text x="34" y="23" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="600" fill="#E2E8F0">Zero-Server Android APK</text>
+
+    <rect x="238" width="210" height="36" rx="18" fill="#0F172A" stroke="#8B5CF6" stroke-opacity="0.45" stroke-width="1"/>
+    <circle cx="258" cy="18" r="5" fill="#22D3EE"/>
+    <text x="272" y="23" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="600" fill="#E2E8F0">Exact 1:1 Stream Sizes</text>
+
+    <rect x="462" width="234" height="36" rx="18" fill="#0F172A" stroke="#3DDC97" stroke-opacity="0.4" stroke-width="1"/>
+    <circle cx="482" cy="18" r="5" fill="#8B5CF6"/>
+    <text x="496" y="23" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="600" fill="#E2E8F0">Native OS Notifications</text>
+  </g>
+</svg>
