@@ -110,6 +110,7 @@
         const opt3 = h(`<button class="btn secondary" id="ytapp">Open YouTube App</button>`);
         opt3.onclick = () => { S.native.openYouTubeApp().catch((x) => fail(x)); };
         b.append(row('Option 3 — Open YouTube App', 'Note: Android sandboxes external apps, so signing in inside the YouTube app cannot share cookies with StreamVault.', opt3));
+        b.append(row('YouTube PO Token (Optional)', 'Bypass GVS PO Token / SABR 403 blocks if needed (e.g. web.gvs+XXX or android.gvs+XXX).', txt('po_token', 'e.g. web.gvs+XXX')));
         b.append(h(`<details class="errdet" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600;font-size:13px">How to get cookies.txt (3 steps)</summary><ol class="dim" style="margin:8px 0 0 18px;font-size:12.5px;line-height:1.6"><li>Open YouTube in a browser (Chrome / Kiwi / Firefox) and sign in.</li><li>Export cookies in Netscape format using a <b>Get cookies.txt LOCALLY</b> extension (or tap <b>Sign in to YouTube</b> above).</li><li>Tap <b>Import cookies.txt</b> or <b>Paste Cookie Text</b> above.</li></ol></details>`));
         return;
       }
@@ -119,6 +120,7 @@
       $('#cp', up).onclick = openPasteModal;
       $('#cd', up).onclick = async () => { try { await S.api.del('/api/cookies'); A.config.cookies = false; say('info', 'Cookies removed'); I.route(); } catch (x) { fail(x); } };
       b.append(row('Cookies file', A.config.cookies ? 'Your cookies.txt is stored privately for your session only. Its contents are never shown.' : 'Optional. Netscape format, up to 1 MB. Only for content you’re allowed to access.', up));
+      b.append(row('YouTube PO Token (Optional)', 'Bypass GVS PO Token / SABR 403 blocks if needed (e.g. web.gvs+XXX).', txt('po_token', 'e.g. web.gvs+XXX')));
       b.append(h(`<details class="errdet" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600;font-size:13px">How to get cookies.txt (3 steps)</summary><ol class="dim" style="margin:8px 0 0 18px;font-size:12.5px;line-height:1.6"><li>Open YouTube in a browser (Chrome / Kiwi / Firefox) and sign in.</li><li>Export cookies in Netscape format using a <b>Get cookies.txt LOCALLY</b> extension.</li><li>Tap <b>Upload cookies.txt</b> and select the saved file.</li></ol></details>`));
     },
     Storage: (b) => {
@@ -282,7 +284,7 @@
       <div class="row" style="gap:14px;align-items:center">
         <span class="logo-mark" style="width:44px;height:44px;border-radius:12px;box-shadow:0 6px 20px color-mix(in srgb,var(--accent) 30%,transparent)"></span>
         <div class="grow">
-          <div class="row wrap" style="gap:8px;align-items:center"><h2 style="margin:0">StreamVault</h2><span class="badge live" id="sv-ver-pill" style="cursor:pointer" title="Tap 5 times to toggle Developer Mode">v${esc(A.config.version || '3.3.0')} · ${edition}</span></div>
+          <div class="row wrap" style="gap:8px;align-items:center"><h2 style="margin:0">StreamVault</h2><span class="badge live" id="sv-ver-pill" style="cursor:pointer" title="Tap 5 times to toggle Developer Mode">v${esc(A.config.version || '3.5.0')} · ${edition}</span></div>
           <div class="dim" style="font-size:13px">Fast, private on-device media archiver</div>
         </div>
       </div>

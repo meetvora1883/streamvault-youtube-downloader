@@ -67,6 +67,8 @@ def base_opts(s: dict) -> dict:
     if os.environ.get("YTDLP_REMOTE_COMPONENTS"): o["remote_components"] = os.environ["YTDLP_REMOTE_COMPONENTS"].split(",")
     if s["cookie_browser"] != "none": o["cookiesfrombrowser"] = (s["cookie_browser"],)
     elif s.get("_cookiefile"): o["cookiefile"] = s["_cookiefile"]
+    if s.get("po_token", "").strip():
+        o["extractor_args"] = {"youtube": {"po_token": [s["po_token"].strip()]}}
     if s.get("_max_filesize"): o["max_filesize"] = s["_max_filesize"]
     if s.get("_max_playlist"): o["playlistend"] = s["_max_playlist"]
     return o
@@ -221,15 +223,22 @@ def fetch_info(url: str, s: dict) -> dict:
         if hit and now - hit[0] < _CACHE_TTL:
             return hit[1]
     yt = _ydl()
+    yt_args = {"skip": ["hls", "translated_subs"]}
+    if (s.get("po_token") or "").strip():
+        yt_args["po_token"] = [s["po_token"].strip()]
     opts = {**base_opts(s), "skip_download": True, "extract_flat": "in_playlist" if s["playlist"] else False,
             "socket_timeout": min(int(s.get("timeout", 30)), 10), "retries": min(int(s.get("retries", 3)), 2),
-            "extractor_args": {"youtube": {"skip": ["hls", "translated_subs"]}}}
+            "extractor_args": {"youtube": yt_args}}
     try:
         with yt.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as e:
-        if "new_player_ytcfg" in str(e).lower():
-            opts["extractor_args"] = {"youtube": {"player_skip": ["webpage", "configs"], "skip": ["hls", "translated_subs"]}}
+        msg_l = str(e).lower()
+        if any(k in msg_l for k in ("403", "forbidden", "sabr", "po_token", "missing a url", "new_player_ytcfg")):
+            fb_yt = {"player_client": ["tv_embedded", "ios", "web_safari"], "formats": ["missing_pot"]}
+            if (s.get("po_token") or "").strip():
+                fb_yt["po_token"] = [s["po_token"].strip()]
+            opts["extractor_args"] = {"youtube": fb_yt}
             try:
                 with yt.YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(url, download=False)
@@ -300,6 +309,21 @@ def run_download(url, opts):
             return ydl.extract_info(url, download=True)
     except Exception as e:
         if isinstance(e, DownloadStopped): raise
+        msg_l = str(e).lower()
+        if any(k in msg_l for k in ("403", "forbidden", "sabr", "po_token", "requested format")):
+            fb_opts = dict(opts)
+            ea = dict(opts.get("extractor_args") or {})
+            yt_ea = dict(ea.get("youtube") or {})
+            yt_ea["player_client"] = ["tv_embedded", "ios", "web_safari"]
+            yt_ea["formats"] = ["missing_pot"]
+            ea["youtube"] = yt_ea
+            fb_opts["extractor_args"] = ea
+            try:
+                with yt.YoutubeDL(fb_opts) as ydl:
+                    return ydl.extract_info(url, download=True)
+            except Exception as e2:
+                if isinstance(e2, DownloadStopped): raise
+                raise DownloadFailed(str(e2), fb_opts.get("logger").lines if fb_opts.get("logger") else []) from e2
         raise DownloadFailed(str(e), opts["logger"].lines) from e
 
 

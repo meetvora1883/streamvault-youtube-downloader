@@ -251,3 +251,34 @@ def test_api_surface():
     with TestClient(app, client=("127.0.0.1", 5000)) as local:
         t = local.post("/api/session").json(); assert t["local"] and t["admin"]
         assert "download_dir" in local.get("/api/config", headers={"X-Session-Id": t["token"]}).json()
+
+
+def test_sabr_403_fallback(monkeypatch):
+    seen_opts = []
+
+    class FakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+            seen_opts.append(opts)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=False):
+            if len(seen_opts) == 1:
+                raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+            return {"id": "woIl5jRchYo", "requested_downloads": [{"filepath": "/tmp/out.mp4"}]}
+
+    class FakeModule:
+        YoutubeDL = FakeYDL
+
+    monkeypatch.setattr(engine, "_ydl", lambda: FakeModule)
+    res = engine.run_download("https://www.youtube.com/watch?v=woIl5jRchYo", {"logger": engine.YtLog()})
+    assert res["id"] == "woIl5jRchYo"
+    assert len(seen_opts) == 2
+    yt_ea = seen_opts[1]["extractor_args"]["youtube"]
+    assert yt_ea["player_client"] == ["tv_embedded", "ios", "web_safari"]
+    assert yt_ea["formats"] == ["missing_pot"]

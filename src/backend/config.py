@@ -54,11 +54,11 @@ DEFAULT_SETTINGS = {
     "container": "mp4", "video_codec": "any", "audio_format": "mp3", "audio_bitrate": "320",
     "output_template": "%(title)s [%(id)s].%(ext)s", "playlist": False,
     "subtitles": False, "subtitle_langs": "en", "embed_metadata": True, "embed_thumbnail": True,
-    "retries": 3, "retry_delay": 5, "timeout": 30, "proxy": "", "cookie_browser": "none",
+    "retries": 3, "retry_delay": 5, "timeout": 30, "proxy": "", "po_token": "", "cookie_browser": "none",
     "language": "en", "theme": "obsidian", "auto_update_check": True, "sidebar_collapsed": False,
 }
 # Server-wide settings: only the server owner (local PC or admin token) may change these.
-GLOBAL_KEYS = {"download_dir", "max_concurrent", "retries", "retry_delay", "timeout", "proxy", "cookie_browser", "auto_update_check"}
+GLOBAL_KEYS = {"download_dir", "max_concurrent", "retries", "retry_delay", "timeout", "proxy", "po_token", "cookie_browser", "auto_update_check"}
 # Everything else is a per-session preference.
 PREF_KEYS = set(DEFAULT_SETTINGS) - GLOBAL_KEYS
 SETTING_LIMITS = {"max_concurrent": (1, 8), "retries": (0, 20), "retry_delay": (0, 300), "timeout": (5, 300)}

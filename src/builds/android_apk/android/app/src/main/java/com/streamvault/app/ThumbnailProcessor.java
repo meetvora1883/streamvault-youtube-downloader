@@ -163,33 +163,6 @@ public final class ThumbnailProcessor {
             canvas.drawRect(0, outH - barH, w, outH, fill);
         }
 
-        // Dynamic quality badge in top-left corner
-        if (qualityBadge != null && !qualityBadge.isEmpty()) {
-            Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            textPaint.setColor(Color.WHITE);
-            textPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-            textPaint.setTextSize(Math.max(18f, outH * 0.16f));
-
-            float padH = 10f;
-            float padV = 5f;
-            float tw = textPaint.measureText(qualityBadge);
-            Paint.FontMetrics fm = textPaint.getFontMetrics();
-            float th = fm.descent - fm.ascent;
-            RectF badgeRect = new RectF(8f, 8f, 8f + tw + padH * 2, 8f + th + padV * 2);
-
-            Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            bgPaint.setColor(Color.argb(215, 15, 23, 42));
-            canvas.drawRoundRect(badgeRect, 10f, 10f, bgPaint);
-
-            Paint borderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            borderPaint.setStyle(Paint.Style.STROKE);
-            borderPaint.setStrokeWidth(1.5f);
-            borderPaint.setColor(Color.argb(140, 129, 140, 248));
-            canvas.drawRoundRect(badgeRect, 10f, 10f, borderPaint);
-
-            canvas.drawText(qualityBadge, badgeRect.left + padH, badgeRect.top + padV - fm.ascent, textPaint);
-        }
-
         // Completion emerald checkmark badge in bottom-right corner
         if (isCompleted) {
             float r = Math.max(16f, outH * 0.16f);

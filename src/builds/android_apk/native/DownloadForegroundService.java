@@ -75,7 +75,7 @@ public class DownloadForegroundService extends Service {
     private static final Map<String, JSONObject> PAYLOADS = new ConcurrentHashMap<>();
     private static final Set<String> PAUSED_IDS = ConcurrentHashMap.newKeySet();
     private static final Set<String> CANCELLED_IDS = ConcurrentHashMap.newKeySet();
-    private static final ExecutorService BG_RUNNER = Executors.newFixedThreadPool(2);
+    private static final ExecutorService BG_RUNNER = Executors.newCachedThreadPool();
     private static final String KEY_DEV_LOGS = "dev_logs_json";
     private static int completedCountSession = 0;
     private static long completedBytesSession = 0L;
@@ -92,6 +92,7 @@ public class DownloadForegroundService extends Service {
         public String id;
         public String title;
         public String status;
+        public String stage;
         public String quality;
         public int percent;
         public long downloaded;
@@ -111,6 +112,7 @@ public class DownloadForegroundService extends Service {
             t.id = o.optString("id", "");
             t.title = o.optString("title", "StreamVault Download");
             t.status = o.optString("status", "QUEUED");
+            t.stage = o.optString("stage", "");
             t.quality = o.optString("quality", "");
             t.percent = (int) Math.round(o.optDouble("percent", 0));
             t.downloaded = o.optLong("downloaded", 0);
@@ -131,6 +133,7 @@ public class DownloadForegroundService extends Service {
                 o.put("id", id);
                 o.put("title", title);
                 o.put("status", status);
+                o.put("stage", stage != null ? stage : "");
                 o.put("quality", quality);
                 o.put("percent", percent);
                 o.put("downloaded", downloaded);
@@ -405,9 +408,11 @@ public class DownloadForegroundService extends Service {
             try {
                 // Explicitly clear any prior fallback status/error before running
                 snap.status = "DOWNLOADING";
+                snap.stage = usedFallback ? "Switching to HLS/TV fallback…" : (payload.optBoolean("isAudio", false) ? "Downloading Audio" : "Downloading Media");
                 snap.error = "";
                 StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
 
+                final boolean isFbAttempt = usedFallback;
                 YoutubeDLRequest req = new YoutubeDLRequest(url);
                 StudioEngine.addArgsList(req, argsToRun);
                 res = YoutubeDL.getInstance().execute(req, id, (progress, eta, line) -> {
@@ -452,6 +457,7 @@ public class DownloadForegroundService extends Service {
                             + Integer.parseInt(etam.group(2)) * 60 + Integer.parseInt(etam.group(3))) : -1);
 
                     snap.status = "DOWNLOADING";
+                    snap.stage = isFbAttempt ? "Downloading (HLS/TV Fallback)" : (payload.optBoolean("isAudio", false) ? "Downloading Audio" : "Downloading Media");
                     snap.error = "";
                     snap.percent = pct;
                     snap.downloaded = done;
@@ -478,9 +484,11 @@ public class DownloadForegroundService extends Service {
                     skipThumb = true;
                     continue;
                 }
-                if (!usedFallback && !fallbackArgs.isEmpty() && msg.toLowerCase(Locale.US).matches(".*(403|sabr|sign in|bot|requested format|new_player_ytcfg|unboundlocalerror).*")) {
+                if (!usedFallback && !fallbackArgs.isEmpty() && msg.toLowerCase(Locale.US).matches(".*(403|forbidden|sabr|po_token|missing a url|sign in|bot|requested format|new_player_ytcfg|unboundlocalerror).*")) {
                     usedFallback = true;
-                    logDevEvent(ctx, id, t0, "fallback", "FALLBACK_SWITCH", "Switching to fallback client after primary failure");
+                    snap.stage = "Switching to HLS/TV fallback…";
+                    snap.error = "";
+                    logDevEvent(ctx, id, t0, "fallback", "FALLBACK_SWITCH", "Switching to HLS/TV fallback after primary failure: " + msg);
                     continue;
                 }
                 try { Thread.sleep(2000L); } catch (InterruptedException ignored) {}
@@ -691,7 +699,7 @@ public class DownloadForegroundService extends Service {
                 : ("ERROR".equals(t.status) ? CHANNEL_ALERTS : CHANNEL_ACTIVE);
 
         Bitmap raw = ThumbnailProcessor.loadRawThumbnail(this, t.id, t.thumbnailUrl);
-        Bitmap thumb = ThumbnailProcessor.buildNotificationThumbnail(raw, 220, 140, t.quality, t.percent, t.status);
+        Bitmap thumb = ThumbnailProcessor.buildNotificationThumbnail(raw, 220, 140, null, t.percent, t.status);
         Bitmap thumbSmall = ThumbnailProcessor.buildNotificationThumbnail(raw, 96, 72, null, t.percent, t.status);
         Bitmap blurredBg = ThumbnailProcessor.buildBlurredBackground(raw, 640, 220);
 
@@ -798,8 +806,8 @@ public class DownloadForegroundService extends Service {
             builder.addAction(R.drawable.ic_notif_cancel, "Cancel", actionPendingIntent(NotificationActionReceiver.ACTION_CANCEL, t, nid, 5));
         } else if ("COMPLETED".equals(t.status)) {
             if (t.filepath != null && !t.filepath.isEmpty()) {
-                builder.addAction(R.drawable.ic_notif_open, "Open", actionPendingIntent(NotificationActionReceiver.ACTION_OPEN, t, nid, 6));
-                builder.addAction(R.drawable.ic_notif_share, "Share", actionPendingIntent(NotificationActionReceiver.ACTION_SHARE, t, nid, 7));
+                builder.addAction(R.drawable.ic_notif_open, "Open", directActivityPendingIntent(false, t, nid, 6));
+                builder.addAction(R.drawable.ic_notif_share, "Share", directActivityPendingIntent(true, t, nid, 7));
             }
         } else if ("ERROR".equals(t.status) || "STOPPED".equals(t.status)) {
             builder.addAction(R.drawable.ic_notif_retry, "Retry", actionPendingIntent(NotificationActionReceiver.ACTION_RETRY, t, nid, 8));
@@ -885,7 +893,8 @@ public class DownloadForegroundService extends Service {
             return sizePart + "  •  " + spdPart + (etaPart.isEmpty() ? "" : "  •  " + etaPart);
         }
         if ("COMPLETED".equals(t.status)) {
-            return "Saved to Downloads/StreamVault";
+            String sub = StudioEngine.getSaveSubdir(this);
+            return sub.isEmpty() ? "Saved to Downloads" : ("Saved to Downloads/" + sub);
         }
         if ("PAUSED".equals(t.status) && t.total > 0) {
             return fmtBytes(t.downloaded) + " / " + fmtBytes(t.total) + " saved (.part)";
@@ -902,6 +911,21 @@ public class DownloadForegroundService extends Service {
         i.putExtra("streamvault_route", route);
         i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(this, route.hashCode(), i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private PendingIntent directActivityPendingIntent(boolean isShare, TaskSnapshot t, int notifId, int reqOffset) {
+        Intent i = new Intent(this, MainActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (isShare) {
+            i.putExtra("sv_share_path", t.filepath);
+            i.putExtra("sv_share_title", t.title);
+        } else {
+            i.putExtra("sv_open_path", t.filepath);
+        }
+        i.putExtra("sv_dismiss_notif_id", notifId);
+        int reqCode = notifId * 10 + reqOffset;
+        return PendingIntent.getActivity(this, reqCode, i,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 

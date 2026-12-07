@@ -7,7 +7,7 @@ window.Studio = window.Studio || {};
     download: 'M12 3v12m0 0l-4-4m4 4l4-4M4 21h16', pause: 'M8 5v14M16 5v14', play: 'M7 4l13 8-13 8z', stop: 'M6 6h12v12H6z', trash: 'M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3',
     retry: 'M20 11a8 8 0 10-2 6M20 4v7h-7', check: 'M5 12l5 5L20 7', x: 'M6 6l12 12M18 6L6 18', chevron: 'M6 9l6 6 6-6', search: 'M11 4a7 7 0 100 14 7 7 0 000-14zM21 21l-5-5', folder: 'M3 6a2 2 0 012-2h4l2 2h8a2 2 0 012 2v10a2 2 0 01-2 2H5a2 2 0 01-2-2z',
     copy: 'M9 9h11v11H9zM5 15V5h10', paste: 'M9 4h6v3H9zM7 5H5v16h14V5h-2', warn: 'M12 3l10 18H2zM12 10v5M12 18h.01', wifi: 'M2 9a15 15 0 0120 0M5 13a10 10 0 0114 0M8.5 16.5a5 5 0 017 0M12 20h.01',
-    panel: 'M3 4h18v16H3zM15 4v16', menu: 'M4 6h16M4 12h16M4 18h16', min: 'M5 12h14', max: 'M5 5h14v14H5z', save: 'M12 3v12m0 0l-4-4m4 4l4-4M5 21h14', external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6'
+    panel: 'M3 4h18v16H3zM15 4v16', menu: 'M4 6h16M4 12h16M4 18h16', min: 'M5 12h14', max: 'M5 5h14v14H5z', save: 'M12 3v12m0 0l-4-4m4 4l4-4M5 21h14', external: 'M14 4h6v6M20 4l-9 9M18 14v6H4V6h6', share: 'M4 12v8a2 2 0 002 2h12a2 2 0 002-2v-8M16 6l-4-4-4 4M12 2v13'
   };
   S.icon = (n, cls = '') => `<svg class="ico ${cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[n] || ''}"/></svg>`;
   S.$ = (s, r = document) => r.querySelector(s);

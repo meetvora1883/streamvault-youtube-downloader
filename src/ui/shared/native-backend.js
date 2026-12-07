@@ -7,7 +7,7 @@
   const N = S.native = { active: !!(plugin && (!cap.isNativePlatform || cap.isNativePlatform())) };
   if (!N.active) return;
   const E = (m, status = 400) => Object.assign(new Error(m), { status });
-  const DEFAULTS = { download_dir: 'auto', max_concurrent: 2, container: 'mp4', video_codec: 'any', audio_format: 'mp3', audio_bitrate: '320', output_template: '%(title)s [%(id)s].%(ext)s', playlist: false, subtitles: false, subtitle_langs: 'en', embed_metadata: true, embed_thumbnail: true, retries: 3, retry_delay: 5, timeout: 12, proxy: '', cookie_browser: 'none', language: 'en', theme: 'obsidian', auto_update_check: false, sidebar_collapsed: false };
+  const DEFAULTS = { download_dir: 'auto', max_concurrent: 2, container: 'mp4', video_codec: 'any', audio_format: 'mp3', audio_bitrate: '320', output_template: '%(title)s [%(id)s].%(ext)s', playlist: false, subtitles: false, subtitle_langs: 'en', embed_metadata: true, embed_thumbnail: true, retries: 3, retry_delay: 5, timeout: 12, proxy: '', po_token: '', cookie_browser: 'none', language: 'en', theme: 'obsidian', auto_update_check: false, sidebar_collapsed: false };
   const LIM = { max_concurrent: [1, 8], retries: [0, 20], retry_delay: [0, 300], timeout: [5, 300] };
   const ENUM = { container: ['mp4', 'mkv', 'webm'], video_codec: ['any', 'avc1', 'vp9', 'av01'], audio_format: ['mp3', 'm4a', 'original'], audio_bitrate: ['320', '256', '192', '128'], language: ['en', 'es', 'fr', 'de', 'pt', 'hi', 'ja'], cookie_browser: ['none'] };
   const ACTIVE = ['FETCHING INFO', 'DOWNLOADING', 'MERGING', 'EMBEDDING METADATA'], TERMINAL = ['COMPLETED', 'STOPPED', 'ERROR'];
@@ -126,21 +126,28 @@
     const a = ['--socket-timeout', String(tmo)];
     if (forInfo) a.push('--retries', '2');
     if (settings.proxy) a.push('--proxy', settings.proxy);
+    const poToken = (settings.po_token || '').trim();
+    const poSuffix = poToken ? `;po_token=${poToken}` : '';
     if (engine.cookies) {
-      a.push('--cookies', engine.cookiesPath, '--extractor-args', 'youtube:player_client=web,mweb;skip=hls,translated_subs');
+      a.push('--cookies', engine.cookiesPath, '--extractor-args', `youtube:player_client=tv,web_safari,mweb;skip=translated_subs${poSuffix}`);
     } else if (fallback) {
-      a.push('--extractor-args', 'youtube:player_client=ios,mweb,android;skip=hls,translated_subs');
+      a.push('--extractor-args', `youtube:player_client=ios,web_safari,tv_embedded,mweb;formats=missing_pot${poSuffix}`);
     } else {
       const wc = engine.workingClient;
-      const clientOrder = wc === 'ios' ? 'ios,android_vr,android' : wc === 'mweb' ? 'mweb,ios,android' : 'android_vr,ios,android';
-      a.push('--extractor-args', `youtube:player_client=${clientOrder};skip=hls,translated_subs`);
+      const clientOrder = wc === 'ios' ? 'ios,tv_embedded,web_safari' : wc === 'web_safari' ? 'web_safari,tv_embedded,ios' : 'tv_embedded,web_safari,ios';
+      const skipPart = forInfo ? ';skip=hls,translated_subs' : ';skip=translated_subs';
+      a.push('--extractor-args', `youtube:player_client=${clientOrder}${skipPart}${poSuffix}`);
     }
     return a;
   }
   function buildArgs(t, dir, opts = {}) {
     const s = settings;
-    const fmtSel = opts.fallback ? 'bestvideo[height<=1080]+bestaudio/best[height<=1080]/best' : selector(t);
-    const a = [...netArgs(false, !!opts.fallback), '-f', fmtSel, '-o', `${dir}/${s.output_template}`, '--progress', '--newline', '--no-mtime', '--http-chunk-size', '10M', '--concurrent-fragments', '4', '--buffer-size', '16K', '--continue', '--retries', String(s.retries), '--fragment-retries', String(s.retries), '--print', 'after_move:filepath', '--no-simulate'];
+    const fmtSel = opts.fallback
+      ? (t.mode === 'audio' ? 'bestaudio[protocol^=m3u8]/bestaudio/best' : 'bestvideo[height<=1080][protocol^=m3u8]+bestaudio[protocol^=m3u8]/best[height<=1080][protocol^=m3u8]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best')
+      : selector(t);
+    const a = [...netArgs(false, !!opts.fallback), '-f', fmtSel, '-o', `${dir}/${s.output_template}`, '--progress', '--newline', '--no-mtime'];
+    if (opts.fallback) a.push('--concurrent-fragments', '4');
+    a.push('--buffer-size', '16K', '--continue', '--retries', String(s.retries), '--fragment-retries', String(s.retries), '--print', 'after_move:filepath', '--no-simulate');
     if (!(t.playlist && s.playlist)) a.push('--no-playlist');
     const container = t.container || s.container;
     const audioFmt = t.audio_format || s.audio_format;
@@ -273,11 +280,11 @@
   };
   async function config() {
     let free = null; try { free = (await plugin.storageInfo()).free; } catch { }
-    return { version: '3.3.0', ffmpeg: true, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
+    return { version: '3.5.0', ffmpeg: true, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
   }
   async function info(url) {
     url = validateUrl(url);
-    const ck = `${url}|${engine.cookies ? '1' : '0'}`;
+    const ck = `${url}|${engine.cookies ? '1' : '0'}|${settings.po_token || ''}`;
     const hit = infoCache.get(ck);
     if (hit && Date.now() - hit.t < INFO_TTL) return hit.data;
     let r;
@@ -297,8 +304,11 @@
           }
           catch (e2) { throw E(friendly(e2 && e2.message || e2), 502); }
         }
-      } else if (!engine.cookies && /(403|sabr|sign in|bot)/i.test(raw)) {
-        try { r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] }); }
+      } else if (/(403|forbidden|sabr|po_token|missing a url|sign in|bot|requested format)/i.test(raw)) {
+        try {
+          r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] });
+          if (!engine.cookies) { engine.workingClient = 'ios'; sv('working_client', 'ios'); plugin.setWorkingClient && plugin.setWorkingClient({ client: 'ios' }).catch(() => {}); }
+        }
         catch (e2) { throw E(friendly(e2 && e2.message || e2), 502); }
       } else {
         throw E(friendly(raw), 502);
