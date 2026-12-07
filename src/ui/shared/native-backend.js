@@ -123,20 +123,18 @@
   };
   function netArgs(forInfo = false, fallback = false) {
     const tmo = Math.min(settings.timeout || 12, forInfo ? 10 : 12);
-    const a = ['--socket-timeout', String(tmo)];
+    const a = ['--socket-timeout', String(tmo), '-4'];
     if (forInfo) a.push('--retries', '2');
     if (settings.proxy) a.push('--proxy', settings.proxy);
     const poToken = (settings.po_token || '').trim();
     const poSuffix = poToken ? `;po_token=${poToken}` : '';
     if (engine.cookies) {
-      a.push('--cookies', engine.cookiesPath, '--extractor-args', `youtube:player_client=tv,web_safari,mweb;formats=missing_pot;skip=translated_subs${poSuffix}`);
+      a.push('--cookies', engine.cookiesPath, '--extractor-args', `youtube:player_client=tv_samsung,web_embedded,web;skip=translated_subs${poSuffix}`);
     } else if (fallback) {
-      a.push('--extractor-args', `youtube:player_client=ios,mweb,tv,web_safari;formats=missing_pot${poSuffix}`);
+      a.push('--extractor-args', `youtube:player_client=android,web_embedded,ios;skip=translated_subs${poSuffix}`);
     } else {
-      const wc = engine.workingClient;
-      const clientOrder = wc === 'ios' ? 'ios,tv,android_vr,web_safari' : wc === 'web_safari' ? 'web_safari,tv,android_vr' : 'tv,android_vr,web_safari';
       const skipPart = forInfo ? ';skip=hls,translated_subs' : ';skip=translated_subs';
-      a.push('--extractor-args', `youtube:player_client=${clientOrder};formats=missing_pot${skipPart}${poSuffix}`);
+      a.push('--extractor-args', `youtube:player_client=default,android${skipPart}${poSuffix}`);
     }
     return a;
   }
@@ -148,7 +146,7 @@
       : selector(t);
     const a = [...netArgs(false, !!opts.fallback), '-f', fmtSel, '-o', `${dir}/${s.output_template}`, '--progress', '--newline', '--no-mtime'];
     if (opts.fallback) a.push('--concurrent-fragments', '4');
-    a.push('--buffer-size', '16K', '--continue', '--retries', String(s.retries), '--fragment-retries', String(s.retries), '--print', 'after_move:filepath', '--no-simulate');
+    a.push('--buffer-size', '16K', '--continue', '--retries', '1', '--fragment-retries', '2', '--print', 'after_move:filepath', '--no-simulate');
     if (!(t.playlist && s.playlist)) a.push('--no-playlist');
     const container = t.container || s.container;
     const audioFmt = t.audio_format || s.audio_format;
@@ -281,7 +279,7 @@
   };
   async function config() {
     let free = null; try { free = (await plugin.storageInfo()).free; } catch { }
-    return { version: '3.6.0', ffmpeg: true, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, account_email: engine.accountEmail || '', download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
+    return { version: '3.8.0', ffmpeg: true, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, account_email: engine.accountEmail || '', download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
   }
   async function info(url) {
     url = validateUrl(url);

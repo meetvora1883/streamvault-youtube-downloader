@@ -397,6 +397,7 @@ public class DownloadForegroundService extends Service {
 
         boolean usedFallback = false;
         boolean skipThumb = false;
+        boolean autoUpdated = false;
         YoutubeDLResponse res = null;
         Exception lastErr = null;
 
@@ -405,10 +406,27 @@ public class DownloadForegroundService extends Service {
             List<String> argsToRun = usedFallback ? fallbackArgs : (skipThumb && !noThumbArgs.isEmpty() ? noThumbArgs : primaryArgs);
             logDevEvent(ctx, id, t0, usedFallback ? "fallback" : "timing", "ENGINE_START",
                     (usedFallback ? "Fallback client" : "Primary client") + " (attempt " + (attempt + 1) + ")");
+            final boolean[] stalled = {false};
+            final boolean[] execDone = {false};
+            final long[] lastBytesTime = {SystemClock.elapsedRealtime()};
+            final long[] lastBytesVal = {0L};
+            Thread watchdog = new Thread(() -> {
+                while (!execDone[0] && !PAUSED_IDS.contains(id) && !CANCELLED_IDS.contains(id)) {
+                    try { Thread.sleep(2000L); } catch (InterruptedException ie) { break; }
+                    if (!execDone[0] && "DOWNLOADING".equals(snap.status)
+                            && (SystemClock.elapsedRealtime() - lastBytesTime[0]) > 12000L) {
+                        stalled[0] = true;
+                        logDevEvent(ctx, id, t0, "fallback", "STALL_WATCHDOG", "No progress for >12s — cancelling stalled process");
+                        StudioEngine.cancelProcess(id);
+                        break;
+                    }
+                }
+            }, "sv-stall-" + id);
+            watchdog.start();
             try {
                 // Explicitly clear any prior fallback status/error before running
                 snap.status = "DOWNLOADING";
-                snap.stage = usedFallback ? "Switching to HLS/TV fallback…" : (payload.optBoolean("isAudio", false) ? "Downloading Audio" : "Downloading Media");
+                snap.stage = usedFallback ? "Switching to fallback client…" : (payload.optBoolean("isAudio", false) ? "Downloading Audio" : "Downloading Media");
                 snap.error = "";
                 StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
 
@@ -457,9 +475,13 @@ public class DownloadForegroundService extends Service {
                             + Integer.parseInt(etam.group(2)) * 60 + Integer.parseInt(etam.group(3))) : -1);
 
                     snap.status = "DOWNLOADING";
-                    snap.stage = isFbAttempt ? "Downloading (HLS/TV Fallback)" : (payload.optBoolean("isAudio", false) ? "Downloading Audio" : "Downloading Media");
+                    snap.stage = isFbAttempt ? "Downloading (Fallback Client)" : (payload.optBoolean("isAudio", false) ? "Downloading Audio" : "Downloading Media");
                     snap.error = "";
                     snap.percent = pct;
+                    if (done > lastBytesVal[0]) {
+                        lastBytesVal[0] = done;
+                        lastBytesTime[0] = SystemClock.elapsedRealtime();
+                    }
                     snap.downloaded = done;
                     snap.total = tot;
                     if (spd > 0) snap.speed = spd;
@@ -473,25 +495,38 @@ public class DownloadForegroundService extends Service {
                     }
                     return kotlin.Unit.INSTANCE;
                 });
+                execDone[0] = true;
                 lastErr = null;
                 break;
             } catch (Exception e) {
+                execDone[0] = true;
                 if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) break;
                 lastErr = e;
                 String msg = e.getMessage() != null ? e.getMessage() : "";
+                if (stalled[0]) msg = "Stalled >12s: " + msg;
                 logDevEvent(ctx, id, t0, "error", "ATTEMPT_ERROR", msg);
                 if (!skipThumb && msg.toLowerCase(Locale.US).matches(".*(embedthumbnail|atomicparsley|mutagen).*")) {
                     skipThumb = true;
                     continue;
                 }
-                if (!usedFallback && !fallbackArgs.isEmpty() && msg.toLowerCase(Locale.US).matches(".*(403|forbidden|sabr|po_token|missing a url|only images|requested format|sign in|bot|new_player_ytcfg|unboundlocalerror).*")) {
+                if (!usedFallback && !fallbackArgs.isEmpty() && (stalled[0] || msg.toLowerCase(Locale.US).matches(".*(403|forbidden|sabr|po_token|missing a url|only images|requested format|sign in|bot|new_player_ytcfg|unboundlocalerror).*"))) {
                     usedFallback = true;
-                    snap.stage = "Switching to HLS/TV fallback…";
+                    snap.stage = "Switching to fallback client…";
                     snap.error = "";
-                    logDevEvent(ctx, id, t0, "fallback", "FALLBACK_SWITCH", "Switching to HLS/TV fallback after primary failure: " + msg);
+                    logDevEvent(ctx, id, t0, "fallback", "FALLBACK_SWITCH", "Switching to fallback client after primary failure: " + msg);
                     continue;
                 }
-                try { Thread.sleep(2000L); } catch (InterruptedException ignored) {}
+                if (usedFallback && !autoUpdated && msg.toLowerCase(Locale.US).matches(".*(403|forbidden|sabr|new_player_ytcfg|unboundlocalerror).*")) {
+                    autoUpdated = true;
+                    snap.stage = "Updating yt-dlp engine…";
+                    snap.error = "";
+                    StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
+                    logDevEvent(ctx, id, t0, "fallback", "AUTO_ENGINE_UPDATE", "Updating yt-dlp nightly after 403/SABR");
+                    if (StudioEngine.performAutoEngineUpdate(ctx)) {
+                        continue;
+                    }
+                }
+                try { Thread.sleep(1500L); } catch (InterruptedException ignored) {}
             }
         }
 

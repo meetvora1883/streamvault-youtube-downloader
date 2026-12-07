@@ -193,21 +193,36 @@
   function applyIncomingUrl(url, autoFetch) {
     if (!url) return;
     const match = url.match(/https?:\/\/[^\s]+/);
-    const clean = match ? match[0] : url;
-    if (location.hash !== '#video' && location.hash !== '#home') {
+    let clean = match ? match[0] : url;
+    try {
+      const parsed = new URL(clean);
+      if (/youtube\.com|youtu\.be/i.test(parsed.hostname)) {
+        parsed.searchParams.delete('si');
+        parsed.searchParams.delete('feature');
+        parsed.searchParams.delete('pp');
+      }
+      clean = parsed.toString();
+    } catch {}
+    if (S.app) {
+      S.app.url = clean;
+      S.app.info = null;
+      S.app.autoFetch = !!(autoFetch && prefs.autoFetch);
+    }
+    if (location.hash !== '#video') {
       location.hash = 'video';
+      return;
     }
     setTimeout(() => {
-      const input = document.querySelector('#url, input[type="url"], input[placeholder*="link" i], input[placeholder*="http" i]');
+      const input = document.querySelector('#u, input[type="url"]');
       if (input) {
         input.value = clean;
         input.dispatchEvent(new Event('input', { bubbles: true }));
         if (autoFetch && prefs.autoFetch) {
-          const fetchBtn = document.querySelector('#fetch, button[data-fetch], .hero .btn.primary');
+          const fetchBtn = document.querySelector('#fetch');
           if (fetchBtn) fetchBtn.click();
         }
       }
-    }, 180);
+    }, 120);
   }
 
   /* ---------- Native Notification Sync ---------- */
@@ -398,38 +413,6 @@
       }
     });
   }
-
-  /* ---------- Mobile Settings Section Injection ---------- */
-  function injectMobileSettings() {
-    if (location.hash !== '#settings') return;
-    setTimeout(() => {
-      const sb = document.getElementById('sb');
-      if (!sb || document.getElementById('sv-mobile-opts')) return;
-      const box = document.createElement('div');
-      box.id = 'sv-mobile-opts';
-      box.className = 'sv-mobile-opts';
-      box.innerHTML = `
-        <hr style="border:0;border-top:1px solid var(--border);margin:14px 0">
-        <h3 style="margin-bottom:8px">Mobile & Android Controls</h3>
-        <label class="sv-opt-row">
-          <span><b>Notification Privacy Mode</b><small class="dim">Hide video titles & thumbnails on lock screen</small></span>
-          <input type="checkbox" id="sv-priv" ${prefs.privacyMode ? 'checked' : ''}>
-        </label>
-        <label class="sv-opt-row">
-          <span><b>Wi-Fi Only Downloads</b><small class="dim">Auto-pause when switching to cellular data</small></span>
-          <input type="checkbox" id="sv-wifi" ${prefs.wifiOnly ? 'checked' : ''}>
-        </label>
-        <label class="sv-opt-row">
-          <span><b>Auto-Fetch on Paste / Share</b><small class="dim">Automatically inspect links shared from YouTube</small></span>
-          <input type="checkbox" id="sv-autofetch" ${prefs.autoFetch ? 'checked' : ''}>
-        </label>`;
-      sb.appendChild(box);
-      document.getElementById('sv-priv').onchange = (e) => savePrefs({ privacyMode: e.target.checked });
-      document.getElementById('sv-wifi').onchange = (e) => savePrefs({ wifiOnly: e.target.checked });
-      document.getElementById('sv-autofetch').onchange = (e) => savePrefs({ autoFetch: e.target.checked });
-    }, 60);
-  }
-  window.addEventListener('hashchange', injectMobileSettings);
 
   /* ---------- Boot ---------- */
   async function initMobileBridge() {

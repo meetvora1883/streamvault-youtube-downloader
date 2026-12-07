@@ -281,5 +281,5 @@ def test_sabr_403_fallback(monkeypatch):
     assert len(seen_opts) == 2
     yt_ea = seen_opts[1]["extractor_args"]["youtube"]
     assert "tv_embedded" not in yt_ea["player_client"]
-    assert "tv" in yt_ea["player_client"]
-    assert yt_ea["formats"] == ["missing_pot"]
+    assert "formats" not in yt_ea
+    assert yt_ea["player_client"] == ["default", "android", "web_embedded"]

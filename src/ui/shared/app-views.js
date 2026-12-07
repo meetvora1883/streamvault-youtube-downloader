@@ -42,10 +42,33 @@
         t.onkeydown = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); f(); } };
         return t;
       })();
+      if (isMob) {
+        const mobPrefTog = (id, key, val) => {
+          const t = h(toggleHTML(id, val));
+          const f = () => {
+            const on = t.getAttribute('aria-checked') !== 'true';
+            t.setAttribute('aria-checked', on);
+            if (S.mobile && S.mobile.savePrefs) S.mobile.savePrefs({ [key]: on });
+            else S.store.set('sv_' + key, on);
+          };
+          t.onclick = f;
+          t.onkeydown = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); f(); } };
+          return t;
+        };
+        const mp = (S.mobile && S.mobile.prefs) || { autoFetch: true, privacyMode: false, wifiOnly: false };
+        b.append(
+          row('Language', 'Only English is available in this version.', (() => { const d = document.createElement('div'); dd(d, { options: opt([['en', 'English'], ['es', 'Español', 'Translation not available yet', true], ['fr', 'Français', 'Translation not available yet', true], ['de', 'Deutsch', 'Translation not available yet', true]]), value: 'en', ariaLabel: 'Language' }); return d; })()),
+          row('Auto-Redirect & Fetch on Paste', 'Automatically open Video Downloader and inspect pasted/shared YouTube links.', mobPrefTog('tautofetch', 'autoFetch', mp.autoFetch !== false)),
+          row('Notification Privacy Mode', 'Hide video titles and thumbnails on the lock screen.', mobPrefTog('tpriv', 'privacyMode', !!mp.privacyMode)),
+          row('Wi-Fi Only Downloads', 'Auto-pause active downloads when switching to cellular data.', mobPrefTog('twifi', 'wifiOnly', !!mp.wifiOnly)),
+          row('Developer Mode', 'Show step-by-step timing waterfall, fallback events, and raw yt-dlp logs.', devTog)
+        );
+        return;
+      }
       b.append(
         row('Language', 'Only English is available in this version.', (() => { const d = document.createElement('div'); dd(d, { options: opt([['en', 'English'], ['es', 'Español', 'Translation not available yet', true], ['fr', 'Français', 'Translation not available yet', true], ['de', 'Deutsch', 'Translation not available yet', true]]), value: 'en', ariaLabel: 'Language' }); return d; })()),
-        ...(!isMob ? [row('Collapse sidebar', 'Ctrl+B also toggles it.', (() => { const t = h(toggleHTML('tcol', document.body.classList.contains('nav-collapsed'))); t.onclick = () => { I.toggleNav(); t.setAttribute('aria-checked', document.body.classList.contains('nav-collapsed')); }; return t; })())] : []),
-        ...(A.config.admin && !A.config.native ? [row('Check for yt-dlp updates on start', 'Needs internet access to PyPI.', tog('auto_update_check'))] : []),
+        row('Collapse sidebar', 'Ctrl+B also toggles it.', (() => { const t = h(toggleHTML('tcol', document.body.classList.contains('nav-collapsed'))); t.onclick = () => { I.toggleNav(); t.setAttribute('aria-checked', document.body.classList.contains('nav-collapsed')); }; return t; })()),
+        ...(A.config.admin ? [row('Check for yt-dlp updates on start', 'Needs internet access to PyPI.', tog('auto_update_check'))] : []),
         row('Developer Mode', 'Show step-by-step timing waterfall, fallback events, and raw yt-dlp logs.', devTog)
       );
     },
@@ -287,7 +310,7 @@
       <div class="row" style="gap:14px;align-items:center">
         <span class="logo-mark" style="width:44px;height:44px;border-radius:12px;box-shadow:0 6px 20px color-mix(in srgb,var(--accent) 30%,transparent)"></span>
         <div class="grow">
-          <div class="row wrap" style="gap:8px;align-items:center"><h2 style="margin:0">StreamVault</h2><span class="badge live" id="sv-ver-pill" style="cursor:pointer" title="Tap 5 times to toggle Developer Mode">v${esc(A.config.version || '3.6.0')} · ${edition}</span></div>
+          <div class="row wrap" style="gap:8px;align-items:center"><h2 style="margin:0">StreamVault</h2><span class="badge live" id="sv-ver-pill" style="cursor:pointer" title="Tap 5 times to toggle Developer Mode">v${esc(A.config.version || '3.8.0')} · ${edition}</span></div>
           <div class="dim" style="font-size:13px">Fast, private on-device media archiver</div>
         </div>
       </div>

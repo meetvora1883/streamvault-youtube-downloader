@@ -120,6 +120,34 @@ public class StudioEngine extends Plugin {
         }
     }
 
+    private static final AtomicBoolean autoUpdating = new AtomicBoolean(false);
+    private static final ReentrantReadWriteLock sharedEngineLock = new ReentrantReadWriteLock();
+
+    /** Self-healing static update entry point used by DownloadForegroundService on persistent 403/SABR errors. */
+    public static boolean performAutoEngineUpdate(android.content.Context ctx) {
+        if (ctx == null || !autoUpdating.compareAndSet(false, true)) return false;
+        sharedEngineLock.writeLock().lock();
+        try {
+            Application app = (Application) ctx.getApplicationContext();
+            YoutubeDL.getInstance().init(app);
+            FFmpeg.getInstance().init(app);
+            YoutubeDL.UpdateStatus st;
+            try {
+                st = YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._NIGHTLY);
+            } catch (Throwable nightlyErr) {
+                st = YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._STABLE);
+            }
+            app.getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                    .edit().putLong("last_ytdlp_update", System.currentTimeMillis()).apply();
+            return st == YoutubeDL.UpdateStatus.DONE || st == YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            sharedEngineLock.writeLock().unlock();
+            autoUpdating.set(false);
+        }
+    }
+
     /** Attempts Nightly update first, falling back to Stable if GitHub Nightly is unreachable/rate-limited. */
     private YoutubeDL.UpdateStatus performEngineUpdate(Application app) throws Exception {
         try {

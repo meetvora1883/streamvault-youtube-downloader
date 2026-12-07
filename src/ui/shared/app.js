@@ -159,7 +159,33 @@
 
   /* ---------- helpers for views ---------- */
   function dd(host, opts) { return track(new S.Dropdown(host, opts)); }
-  async function pasteInto(input) {
+  function isValidMediaUrl(u) {
+    const s = String(u || '').trim();
+    if (!/^https?:\/\/[^\s]+\.[^\s]+/i.test(s)) return false;
+    if (/^(https?:\/\/)?(www\.|m\.|music\.)?(youtube\.com|youtu\.be)\//i.test(s)) {
+      return /(?:v=|youtu\.be\/|shorts\/|playlist\?list=|live\/)[A-Za-z0-9_-]{6,}/i.test(s);
+    }
+    return true;
+  }
+  function normalizeMediaUrl(u) {
+    const raw = String(u || '').trim();
+    const m = raw.match(/https?:\/\/[^\s]+/i);
+    const s = m ? m[0] : raw;
+    try {
+      const parsed = new URL(s);
+      if (/youtube\.com|youtu\.be/i.test(parsed.hostname)) {
+        parsed.searchParams.delete('si');
+        parsed.searchParams.delete('feature');
+        parsed.searchParams.delete('pp');
+      }
+      return parsed.toString();
+    } catch { return s; }
+  }
+  function isAutoFetchOn() {
+    if (S.mobile && S.mobile.prefs) return S.mobile.prefs.autoFetch !== false;
+    return S.store.get('sv_autofetch', true) !== false;
+  }
+  async function readClipText() {
     let text = '';
     try {
       const CapClip = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.Clipboard;
@@ -170,16 +196,62 @@
         text = await navigator.clipboard.readText();
       }
     } catch { }
-    text = text.trim();
+    return text.trim();
+  }
+  function handleIncomingInputText(input, rawText, opts = {}) {
+    const text = String(rawText || '').trim();
     if (!text) {
       say('warning', 'Paste blocked or empty', 'Copy a link first, or tap the text box and paste manually.');
       input.focus();
       return;
     }
-    input.value = text;
-    A.url = text;
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    input.focus();
+    if (isValidMediaUrl(text)) {
+      const clean = normalizeMediaUrl(text);
+      input.value = clean;
+      A.url = clean;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.style.boxShadow = '0 0 0 2px var(--accent)';
+      setTimeout(() => { input.style.boxShadow = ''; }, 650);
+      if (isAutoFetchOn()) {
+        if (opts.onValid) opts.onValid(clean);
+      }
+    } else {
+      input.value = text;
+      A.url = text;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      say('warning', 'Not a valid video link', 'Edit or paste a YouTube URL');
+      input.focus();
+    }
+  }
+  function wireUrlBox(u, btn, onClear, onValid) {
+    const syncBtn = () => {
+      const has = !!u.value.trim();
+      btn.dataset.mode = has ? 'clear' : 'paste';
+      btn.setAttribute('aria-label', has ? 'Clear link' : 'Paste from clipboard');
+      btn.innerHTML = has ? `${icon('x')}<span class="lbl">Clear</span>` : `${icon('paste')}<span class="lbl">Paste</span>`;
+    };
+    syncBtn();
+    u.addEventListener('input', () => { A.url = u.value; syncBtn(); });
+    u.addEventListener('paste', (e) => {
+      const pasted = (e.clipboardData && e.clipboardData.getData('text')) || '';
+      if (!pasted.trim()) return;
+      e.preventDefault();
+      handleIncomingInputText(u, pasted, { onValid });
+      syncBtn();
+    });
+    btn.onclick = async () => {
+      if (btn.dataset.mode === 'clear') {
+        u.value = '';
+        A.url = '';
+        syncBtn();
+        if (onClear) onClear();
+        u.focus();
+        return;
+      }
+      const text = await readClipText();
+      handleIncomingInputText(u, text, { onValid });
+      syncBtn();
+    };
   }
   async function patchSettings(patch, quiet) {
     const prev = { ...A.settings }; Object.assign(A.settings, patch);
@@ -219,7 +291,8 @@
     try { const r = await S.api.post('/api/download', body); say(r.duplicate ? 'info' : 'started', r.duplicate ? 'Already in the queue' : 'Download started', i.title); upsert(r.task); }
     catch (e) { fail(e); } finally { setTimeout(() => btn.classList.remove('loading'), 800); }
   }
-  A.sel = { quality: 'max', container: 'mp4', codec: 'any', aformat: 'mp3', bitrate: '320' };
+  A.sel = { quality: 'max', container: 'mp4', codec: 'any', aformat: 'mp3', bitrate: '320', ...S.store.get('sv_last_sel', {}) };
+  const saveSel = () => S.store.set('sv_last_sel', A.sel);
 
   /* ---------- views ---------- */
   views.home = (v) => {
@@ -229,8 +302,9 @@
     <div class="stats"><div class="stat"><b>${done.length}</b><span>Downloaded this session</span></div><div class="stat"><b>${act.length}</b><span>Active or waiting</span></div><div class="stat"><b id="hs">…</b><span>Saved in library</span></div><div class="stat"><b>${A.config.admin ? esc(A.config.free_h || '—') : (A.config.retention_hours ? A.config.retention_hours + ' h' : '—')}</b><span>${A.config.admin ? 'Free on destination' : 'Files kept on server'}</span></div></div>
     <div class="dl-grid"><section class="card"><div class="row" style="margin-bottom:10px"><h2 class="grow">Active downloads</h2><a class="btn sm ghost" href="#queue">Open queue</a></div><div class="list" data-queue-host="active"></div></section>
     <section class="card"><div class="row" style="margin-bottom:10px"><h2 class="grow">Recent downloads</h2><a class="btn sm ghost" href="#history">See all</a></div><div class="list" id="recent"><div class="sk-card"><div class="skeleton sk-thumb"></div><div class="grow list" style="gap:8px"><div class="skeleton" style="height:14px;width:72%"></div><div class="skeleton" style="height:12px;width:45%"></div></div></div><div class="sk-card"><div class="skeleton sk-thumb"></div><div class="grow list" style="gap:8px"><div class="skeleton" style="height:14px;width:64%"></div><div class="skeleton" style="height:12px;width:40%"></div></div></div></div></section></div>`;
-    const u = $('#u', v); u.value = A.url; u.oninput = () => { A.url = u.value; }; $('#paste', v).onclick = () => pasteInto(u);
+    const u = $('#u', v); u.value = A.url;
     const launch = (m) => { A.url = u.value.trim(); if (!A.url) { u.classList.add('shake'); u.focus(); setTimeout(() => u.classList.remove('shake'), 400); return; } A.info = null; A.autoFetch = true; go(m); };
+    wireUrlBox(u, $('#paste', v), () => { A.info = null; }, (clean) => { A.url = clean; A.info = null; A.autoFetch = true; go('video'); });
     $('#gv', v).onclick = () => launch('video'); $('#ga', v).onclick = () => launch('audio'); u.onkeydown = (e) => { if (e.key === 'Enter') launch(A.mode); };
     S.api.get('/api/library').then((r) => { const items = r.items.filter((i) => i.exists); $('#hs', v).textContent = S.fmtBytes(items.reduce((a, i) => a + (i.size || 0), 0)); const rec = $('#recent', v); rec.innerHTML = ''; if (!r.items.length) rec.innerHTML = `<div class="empty">${icon('history')}<b>No downloads yet</b><span>Finished downloads appear here.</span></div>`; r.items.slice(0, 5).forEach((i) => rec.append(itemEl(i, false))); }).catch(() => { $('#recent', v).innerHTML = '<div class="empty">Couldn’t load recent downloads.</div>'; });
   };
@@ -249,14 +323,16 @@
     <div class="card"><div class="row"><input class="input grow" id="u" placeholder="Paste a video or playlist link" inputmode="url" autocomplete="off" aria-label="Video link"><button class="btn icon secondary" id="paste" aria-label="Paste from clipboard">${icon('paste')}</button><button class="btn primary" id="fetch">Fetch</button></div></div><div id="pv"></div>`;
     const seg = $('#seg', v); const place = () => { const b = $('[aria-selected=true]', seg); const i = $('.ind', seg); i.style.left = b.offsetLeft + 'px'; i.style.width = b.offsetWidth + 'px'; }; requestAnimationFrame(place);
     $$('button', seg).forEach((b) => b.onclick = () => { go(b.dataset.m); });
-    const u = $('#u', v); u.value = A.url; u.oninput = () => { A.url = u.value; }; $('#paste', v).onclick = () => pasteInto(u); u.onkeydown = (e) => { if (e.key === 'Enter') doFetch(); };
+    const u = $('#u', v); u.value = A.url;
+    wireUrlBox(u, $('#paste', v), () => { A.info = null; drawPreview(); }, () => { doFetch(); });
+    u.onkeydown = (e) => { if (e.key === 'Enter') doFetch(); };
     $('#fetch', v).onclick = () => doFetch();
     async function doFetch() {
-      const url = u.value.trim(); A.url = url; if (!url) { u.classList.add('shake'); setTimeout(() => u.classList.remove('shake'), 400); return u.focus(); }
+      const url = normalizeMediaUrl(u.value.trim()); A.url = url; u.value = url; if (!url) { u.classList.add('shake'); setTimeout(() => u.classList.remove('shake'), 400); return u.focus(); }
       const b = $('#fetch', v); b.classList.add('loading'); b.innerHTML = '<span class="spinner" style="width:14px;height:14px;border-width:2px"></span><span>Fetching</span>';
       const ym = /(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{11})/.exec(url);
-      const thumbBox = ym ? `<img src="https://i.ytimg.com/vi/${ym[1]}/mqdefault.jpg" alt="" class="sk-16x9" style="object-fit:cover">` : `<div class="skeleton sk-16x9"></div>`;
-      $('#pv', v).innerHTML = `<div class="dl-grid"><div class="card preview wide">${thumbBox}<div class="grow list" style="gap:8px"><div class="skeleton" style="height:18px;width:88%"></div><div class="skeleton" style="height:18px;width:62%"></div><div class="skeleton" style="height:22px;width:120px;border-radius:99px"></div></div></div><div class="card wide"><div class="sk-dd-row"><div class="skeleton" style="height:44px"></div><div class="skeleton" style="height:44px"></div><div class="skeleton" style="height:44px"></div></div><div class="skeleton" style="height:44px;margin-top:14px"></div></div></div>`;
+      const thumbBox = ym ? `<img src="https://i.ytimg.com/vi/${ym[1]}/hqdefault.jpg" alt="" class="sk-16x9" style="object-fit:cover">` : `<div class="skeleton sk-16x9"></div>`;
+      $('#pv', v).innerHTML = `<div class="dl-grid"><div class="card preview wide">${thumbBox}<div class="grow list" style="gap:8px"><div class="dim" style="font-size:12.5px">Fetching available qualities &amp; exact sizes…</div><div class="skeleton" style="height:18px;width:88%"></div><div class="skeleton" style="height:18px;width:62%"></div><div class="skeleton" style="height:22px;width:120px;border-radius:99px"></div></div></div><div class="card wide"><div class="sk-dd-row"><div class="skeleton" style="height:44px"></div><div class="skeleton" style="height:44px"></div><div class="skeleton" style="height:44px"></div></div><div class="skeleton" style="height:44px;margin-top:14px"></div></div></div>`;
       try { A.info = await S.api.info(url); drawPreview(); } catch (e) { $('#pv', v).innerHTML = ''; fail(e); } finally { b.classList.remove('loading'); b.textContent = 'Fetch'; }
     }
     function drawPreview() {
@@ -276,15 +352,15 @@
           $('#est', pv).textContent = r && r.size ? `${r.estimated ? 'Estimated' : 'Exact'} size ${sizeText(r)}${r.vcodec ? ' · ' + r.vcodec : ''}` : '';
         }
       };
-      dd(f(audio ? 'Audio format' : 'Download format', 'ddf'), { options: fmtOpts[m].map(([value, label, desc]) => ({ value, label, desc })), value: audio ? A.sel.aformat : A.sel.container, ariaLabel: 'Format', onChange: (x) => { audio ? A.sel.aformat = x : A.sel.container = x; est(); if (audio && bd) bd.setDisabled(x === 'original'); } });
+      dd(f(audio ? 'Audio format' : 'Download format', 'ddf'), { options: fmtOpts[m].map(([value, label, desc]) => ({ value, label, desc })), value: audio ? A.sel.aformat : A.sel.container, ariaLabel: 'Format', onChange: (x) => { audio ? A.sel.aformat = x : A.sel.container = x; saveSel(); est(); if (audio && bd) bd.setDisabled(x === 'original'); } });
       let bd;
       if (!audio) {
         const qopts = [{ value: 'max', label: 'Auto max quality', desc: rows[0] ? `${rows[0].label} · ${sizeText(rows[0]) || 'size unknown'}` : 'Best available', group: 'Smart' }, { value: 'compat', label: 'Best compatible', desc: (() => { const c = resolveVideoChoice(i, 'compat', 'avc1', 'mp4'); return c && c.size ? `H.264 MP4 up to 1080p · ${sizeText(c)}` : 'H.264 MP4 up to 1080p, plays on any device'; })(), group: 'Smart' }].concat(rows.map((r) => ({ value: String(r.height), label: `${r.label}${r.fps > 30 ? ' ' + r.fps + 'fps' : ''}${r.hdr ? ' ' + r.hdr : ''}`, desc: [r.vcodec, r.container, r.has_audio ? '' : 'no audio', sizeText(r)].filter(Boolean).join(' · '), group: 'Manual' })));
         if (!rows.length && !i.is_playlist) say('warning', 'No video formats found', 'Only audio may be available for this link.');
-        dd(f('Video quality', 'ddq'), { options: qopts, value: A.sel.quality, searchable: qopts.length > 8, ariaLabel: 'Video quality', onChange: (x) => { A.sel.quality = x; est(); } });
-        dd(f('Video codec', 'ddc'), { options: [['any', 'Any (best)', 'Highest quality available'], ['avc1', 'H.264', 'Most compatible'], ['vp9', 'VP9', 'Efficient, great for WebM'], ['av01', 'AV1', 'Smallest files, needs modern players']].map(([value, label, desc]) => ({ value, label, desc })), value: A.sel.codec, ariaLabel: 'Video codec', onChange: (x) => { A.sel.codec = x; est(); } });
+        dd(f('Video quality', 'ddq'), { options: qopts, value: A.sel.quality, searchable: qopts.length > 8, ariaLabel: 'Video quality', onChange: (x) => { A.sel.quality = x; saveSel(); est(); } });
+        dd(f('Video codec', 'ddc'), { options: [['any', 'Any (best)', 'Highest quality available'], ['avc1', 'H.264', 'Most compatible'], ['vp9', 'VP9', 'Efficient, great for WebM'], ['av01', 'AV1', 'Smallest files, needs modern players']].map(([value, label, desc]) => ({ value, label, desc })), value: A.sel.codec, ariaLabel: 'Video codec', onChange: (x) => { A.sel.codec = x; saveSel(); est(); } });
       } else {
-        bd = dd(f('Audio bitrate', 'ddb'), { options: i.audio_formats.map((a) => ({ value: a.bitrate, label: a.label, desc: a.size ? `~${S.fmtBytes(a.size)}` : '' })), value: A.sel.bitrate, ariaLabel: 'Audio bitrate', onChange: (x) => { A.sel.bitrate = x; est(); } }); bd.setDisabled(A.sel.aformat === 'original');
+        bd = dd(f('Audio bitrate', 'ddb'), { options: i.audio_formats.map((a) => ({ value: a.bitrate, label: a.label, desc: a.size ? `~${S.fmtBytes(a.size)}` : '' })), value: A.sel.bitrate, ariaLabel: 'Audio bitrate', onChange: (x) => { A.sel.bitrate = x; saveSel(); est(); } }); bd.setDisabled(A.sel.aformat === 'original');
       }
       est(); $('#go', pv).onclick = (e) => startDownload(e.currentTarget);
       const pl = $('#pl', pv); if (pl) { const tg = () => { const on = pl.getAttribute('aria-checked') !== 'true'; pl.setAttribute('aria-checked', on); patchSettings({ playlist: on }, true).catch(() => pl.setAttribute('aria-checked', !on)); }; pl.onclick = tg; pl.onkeydown = (e) => (e.key === ' ' || e.key === 'Enter') && (e.preventDefault(), tg()); }

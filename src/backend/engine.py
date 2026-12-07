@@ -235,7 +235,8 @@ def fetch_info(url: str, s: dict) -> dict:
     except Exception as e:
         msg_l = str(e).lower()
         if any(k in msg_l for k in ("403", "forbidden", "sabr", "po_token", "missing a url", "only images", "requested format", "new_player_ytcfg")):
-            fb_yt = {"player_client": ["tv", "android_vr", "web_safari", "ios"], "formats": ["missing_pot"]}
+            has_cookies = bool(s.get("cookie_browser", "none") != "none" or s.get("_cookiefile"))
+            fb_yt = {"player_client": ["tv_samsung", "web_embedded", "web"] if has_cookies else ["default", "android", "web_embedded"]}
             if (s.get("po_token") or "").strip():
                 fb_yt["po_token"] = [s["po_token"].strip()]
             opts["extractor_args"] = {"youtube": fb_yt}
@@ -314,8 +315,9 @@ def run_download(url, opts):
             fb_opts = dict(opts)
             ea = dict(opts.get("extractor_args") or {})
             yt_ea = dict(ea.get("youtube") or {})
-            yt_ea["player_client"] = ["tv", "android_vr", "web_safari", "ios"]
-            yt_ea["formats"] = ["missing_pot"]
+            has_cookies = bool(opts.get("cookiefile") or opts.get("cookiesfrombrowser"))
+            yt_ea["player_client"] = ["tv_samsung", "web_embedded", "web"] if has_cookies else ["default", "android", "web_embedded"]
+            yt_ea.pop("formats", None)
             ea["youtube"] = yt_ea
             fb_opts["extractor_args"] = ea
             try:
