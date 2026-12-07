@@ -1,0 +1,69 @@
+/* StreamVault Android / Mobile: single column, bottom navigation, safe areas, native touch targets */
+@media (max-width:599.98px){
+  :root{--control-h:48px}
+  html,body{overscroll-behavior:none}
+  #app{grid-template-columns:minmax(0,1fr);height:calc(100dvh - 60px - var(--sab))}
+  body.has-sv-topbar #app{height:calc(100dvh - 108px - var(--sab))}
+  body.has-titlebar #app{height:calc(100dvh - 96px)}
+  #nav,#side,#rz{display:none}
+  #bottomnav{display:flex;position:fixed;left:0;right:0;bottom:0;padding-bottom:var(--sab);background:var(--surface);border-top:1px solid var(--border);z-index:90}
+  #bottomnav a{position:relative}
+  #bottomnav .badge-n{position:absolute;top:4px;right:calc(50% - 18px);min-width:16px;height:16px;padding:0 4px;border-radius:99px;background:var(--accent);color:var(--on-accent);font-size:10px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;line-height:1}
+  #bottomnav .badge-n[hidden]{display:none}
+  #main{padding:14px 14px 18px}.view{gap:14px}
+  .preview{flex-direction:column}.preview img,.preview .ph{width:100%}
+  .hero{padding:16px}.hero h1{font-size:22px}.filters{grid-template-columns:1fr}.cfg{grid-template-columns:1fr}
+  .set-row{grid-template-columns:1fr;gap:8px}.item{flex-wrap:wrap}.item img,.item .ph{width:72px}.item .acts{width:100%;justify-content:flex-end}
+  .btn.sm{height:40px}.btn.icon.sm{width:40px}
+  .toasts{left:12px;right:12px;bottom:calc(76px + var(--sab))}.toast{max-width:none}
+  .scrim{align-items:end;padding:0}.modal{width:100%;border-radius:var(--radius-lg) var(--radius-lg) 0 0;max-height:88dvh}
+  .btn:active,.item:active,.task:active{opacity:.85}
+}
+@media (max-width:599.98px){
+  /* 16px inputs stop iOS Safari from zooming on focus */
+  .input,.dd-btn,.dd-search{font-size:16px}
+  .task .ctl{justify-content:stretch}.task .ctl .btn.primary{flex:1}
+  .unavail .card{padding:22px}
+  .view-head h1{font-size:20px}
+  #main{-webkit-overflow-scrolling:touch}
+}
+
+/* StreamVault Mobile Top Bar, Connection Pill, Battery Banner & Clipboard Pill */
+#sv-topbar{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:calc(10px + var(--sat,0px)) 14px 10px;
+  background:var(--surface);border-bottom:1px solid var(--border);
+  position:sticky;top:0;z-index:95;
+}
+.sv-tb-brand{display:flex;align-items:center;gap:8px;font-size:15px}
+.sv-tb-brand .logo-mark{width:22px;height:22px}
+.sv-conn-pill{
+  display:inline-flex;align-items:center;gap:6px;padding:5px 10px;
+  border-radius:999px;border:1px solid var(--border);background:var(--bg);
+  color:var(--text);font-size:11.5px;font-weight:600;cursor:pointer;
+}
+.sv-conn-pill .dot{width:8px;height:8px;border-radius:50%;background:var(--warning,#f59e0b)}
+.sv-conn-pill .dot.on{background:var(--success,#10b981)}
+.sv-conn-pill .dot.off{background:var(--error,#ef4444)}
+
+.sv-bat-banner{
+  display:flex;flex-direction:column;gap:10px;padding:12px 14px;
+  border-radius:var(--radius,12px);border:1px solid rgba(245,158,11,.35);
+  background:rgba(245,158,11,.1);margin-bottom:12px;
+}
+.sv-bat-msg{display:flex;flex-direction:column;gap:2px;font-size:12.5px}
+.sv-bat-acts{display:flex;gap:8px;justify-content:flex-end}
+
+.sv-clip-pill{
+  position:fixed;left:50%;transform:translateX(-50%);bottom:calc(74px + var(--sab,0px));
+  z-index:110;padding:10px 16px;border-radius:999px;border:1px solid var(--accent,#6366f1);
+  background:var(--surface);color:var(--text);font-size:12.5px;
+  box-shadow:0 10px 28px rgba(0,0,0,.45);cursor:pointer;white-space:nowrap;
+}
+
+.sv-opt-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:10px 0;border-bottom:1px solid var(--border);cursor:pointer;
+}
+.sv-opt-row span{display:flex;flex-direction:column;gap:2px;font-size:13.5px}
+.sv-opt-row input[type="checkbox"]{width:20px;height:20px;accent-color:var(--accent,#6366f1)}

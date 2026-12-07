@@ -1,0 +1,696 @@
+package com.streamvault.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
+import android.os.Build;
+import android.os.IBinder;
+import android.view.View;
+import android.widget.RemoteViews;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.core.app.NotificationCompat;
+
+import org.json.JSONObject;
+
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Foreground Service managing independent per-download notifications, live telemetry,
+ * original video thumbnail rendering, smart ETA/speed tracking, and network recovery.
+ */
+public class DownloadForegroundService extends Service {
+    public static final String PREFS_NAME = "streamvault_prefs";
+    public static final String KEY_TASKS_JSON = "active_tasks_json";
+
+    public static final String CHANNEL_ACTIVE = "streamvault_active_downloads";
+    public static final String CHANNEL_COMPLETED = "streamvault_completed_downloads";
+    public static final String CHANNEL_ALERTS = "streamvault_alerts";
+    public static final String GROUP_KEY = "com.streamvault.app.DOWNLOADS";
+
+    public static final int SUMMARY_ID = 100;
+    public static final int NETWORK_ALERT_ID = 101;
+
+    public static final String ACTION_UPDATE_TASK = "com.streamvault.app.FG_UPDATE_TASK";
+    public static final String ACTION_REMOVE_TASK = "com.streamvault.app.FG_REMOVE_TASK";
+    public static final String ACTION_SHOW_ALERT = "com.streamvault.app.FG_SHOW_ALERT";
+    public static final String EXTRA_TASK_JSON = "task_json";
+    public static final String EXTRA_TASK_ID = "task_id";
+    public static final String EXTRA_ALERT_TITLE = "alert_title";
+    public static final String EXTRA_ALERT_MSG = "alert_msg";
+
+    private static final Map<String, TaskSnapshot> TASKS = new LinkedHashMap<>();
+    private static int completedCountSession = 0;
+    private static long completedBytesSession = 0L;
+
+    private final ExecutorService renderPool = Executors.newFixedThreadPool(2);
+    private NotificationManager nm;
+    private ConnectivityManager cm;
+    private ConnectivityManager.NetworkCallback netCallback;
+    private boolean isForeground = false;
+    private boolean wasDisconnected = false;
+
+    public static class TaskSnapshot {
+        public String id;
+        public String title;
+        public String status;
+        public String quality;
+        public int percent;
+        public long downloaded;
+        public long total;
+        public double speed;
+        public double avgSpeed;
+        public int speedSamples;
+        public double etaSeconds;
+        public String durationText;
+        public String thumbnailUrl;
+        public String filepath;
+        public boolean muted;
+        public String error;
+
+        public static TaskSnapshot fromJson(JSONObject o) {
+            TaskSnapshot t = new TaskSnapshot();
+            t.id = o.optString("id", "");
+            t.title = o.optString("title", "StreamVault Download");
+            t.status = o.optString("status", "QUEUED");
+            t.quality = o.optString("quality", "");
+            t.percent = (int) Math.round(o.optDouble("percent", 0));
+            t.downloaded = o.optLong("downloaded", 0);
+            t.total = o.optLong("total", 0);
+            t.speed = o.optDouble("speed", 0);
+            t.etaSeconds = o.optDouble("eta", -1);
+            t.durationText = o.optString("duration_h", "");
+            t.thumbnailUrl = o.optString("thumbnail", "");
+            t.filepath = o.optString("filepath", "");
+            t.muted = o.optBoolean("muted", false);
+            t.error = o.optString("error", "");
+            return t;
+        }
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("id", id);
+                o.put("title", title);
+                o.put("status", status);
+                o.put("quality", quality);
+                o.put("percent", percent);
+                o.put("downloaded", downloaded);
+                o.put("total", total);
+                o.put("speed", speed);
+                o.put("eta", etaSeconds);
+                o.put("duration_h", durationText);
+                o.put("thumbnail", thumbnailUrl);
+                o.put("filepath", filepath);
+                o.put("muted", muted);
+                o.put("error", error);
+            } catch (Exception ignored) {}
+            return o;
+        }
+
+        public boolean isOngoing() {
+            return "QUEUED".equals(status)
+                    || "FETCHING INFO".equals(status)
+                    || "DOWNLOADING".equals(status)
+                    || "PAUSED".equals(status)
+                    || "MERGING".equals(status)
+                    || "EMBEDDING METADATA".equals(status);
+        }
+    }
+
+    public static int notifIdFor(String taskId) {
+        return 1000 + Math.abs(taskId.hashCode() % 100000);
+    }
+
+    public static boolean hasActiveDownloads() {
+        synchronized (TASKS) {
+            for (TaskSnapshot t : TASKS.values()) {
+                if ("DOWNLOADING".equals(t.status) || "FETCHING INFO".equals(t.status) || "MERGING".equals(t.status)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public static boolean hasAnyOngoing() {
+        synchronized (TASKS) {
+            for (TaskSnapshot t : TASKS.values()) {
+                if (t.isOngoing()) return true;
+            }
+        }
+        return false;
+    }
+
+    public static void updateTask(Context ctx, JSONObject taskJson) {
+        Intent i = new Intent(ctx, DownloadForegroundService.class);
+        i.setAction(ACTION_UPDATE_TASK);
+        i.putExtra(EXTRA_TASK_JSON, taskJson.toString());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ctx.startForegroundService(i);
+        } else {
+            ctx.startService(i);
+        }
+    }
+
+    public static void removeTask(Context ctx, String taskId) {
+        Intent i = new Intent(ctx, DownloadForegroundService.class);
+        i.setAction(ACTION_REMOVE_TASK);
+        i.putExtra(EXTRA_TASK_ID, taskId);
+        ctx.startService(i);
+    }
+
+    public static void showAlert(Context ctx, String title, String msg) {
+        Intent i = new Intent(ctx, DownloadForegroundService.class);
+        i.setAction(ACTION_SHOW_ALERT);
+        i.putExtra(EXTRA_ALERT_TITLE, title);
+        i.putExtra(EXTRA_ALERT_MSG, msg);
+        ctx.startService(i);
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        createChannels();
+        restorePersistedTasks();
+        registerNetworkMonitor();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) {
+            // START_STICKY recovery
+            if (hasAnyOngoing()) {
+                ensureForegroundWithFallback();
+                rerenderAllOngoing();
+            } else {
+                stopSelf();
+            }
+            return START_STICKY;
+        }
+
+        String action = intent.getAction();
+        if (ACTION_UPDATE_TASK.equals(action)) {
+            String jsonStr = intent.getStringExtra(EXTRA_TASK_JSON);
+            if (jsonStr != null) {
+                try {
+                    TaskSnapshot incoming = TaskSnapshot.fromJson(new JSONObject(jsonStr));
+                    handleTaskUpdate(incoming);
+                } catch (Exception ignored) {}
+            }
+        } else if (ACTION_REMOVE_TASK.equals(action)) {
+            String id = intent.getStringExtra(EXTRA_TASK_ID);
+            if (id != null) {
+                synchronized (TASKS) {
+                    TASKS.remove(id);
+                }
+                if (nm != null) nm.cancel(notifIdFor(id));
+                ThumbnailProcessor.clearThumbnailCache(this, id);
+                persistTasks();
+                checkStopForeground();
+            }
+        } else if (ACTION_SHOW_ALERT.equals(action)) {
+            String t = intent.getStringExtra(EXTRA_ALERT_TITLE);
+            String m = intent.getStringExtra(EXTRA_ALERT_MSG);
+            postAlertNotification(t, m, (int) (System.currentTimeMillis() % 10000) + 200);
+        }
+
+        return START_STICKY;
+    }
+
+    private void handleTaskUpdate(TaskSnapshot incoming) {
+        if (incoming.id == null || incoming.id.isEmpty()) return;
+
+        TaskSnapshot merged;
+        synchronized (TASKS) {
+            TaskSnapshot prev = TASKS.get(incoming.id);
+            if (prev != null && incoming.speed > 0) {
+                incoming.speedSamples = prev.speedSamples + 1;
+                incoming.avgSpeed = prev.avgSpeed + (incoming.speed - prev.avgSpeed) / incoming.speedSamples;
+                // Smooth rolling ETA if total & avgSpeed known
+                if (incoming.avgSpeed > 0 && incoming.total > incoming.downloaded) {
+                    incoming.etaSeconds = (incoming.total - incoming.downloaded) / incoming.avgSpeed;
+                }
+            } else if (prev != null) {
+                incoming.avgSpeed = prev.avgSpeed;
+                incoming.speedSamples = prev.speedSamples;
+            } else if (incoming.speed > 0) {
+                incoming.avgSpeed = incoming.speed;
+                incoming.speedSamples = 1;
+            }
+            merged = incoming;
+            if (merged.isOngoing()) {
+                TASKS.put(merged.id, merged);
+            } else {
+                TASKS.remove(merged.id);
+                if ("COMPLETED".equals(merged.status)) {
+                    completedCountSession++;
+                    completedBytesSession += Math.max(0, merged.total);
+                }
+                ThumbnailProcessor.clearThumbnailCache(this, merged.id);
+            }
+        }
+
+        persistTasks();
+        if (merged.isOngoing() && !isForeground) {
+            ensureForegroundWithFallback();
+        }
+
+        final TaskSnapshot snap = merged;
+        renderPool.execute(() -> {
+            Notification n = buildTaskNotification(snap);
+            int nid = notifIdFor(snap.id);
+            if (snap.isOngoing() && !isForeground) {
+                startFgCompat(nid, n);
+            } else if (nm != null) {
+                nm.notify(nid, n);
+            }
+            updateSummaryNotification();
+            checkStopForeground();
+        });
+    }
+
+    private void ensureForegroundWithFallback() {
+        NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL_ACTIVE)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("StreamVault")
+                .setContentText("Preparing downloads…")
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setGroup(GROUP_KEY);
+        startFgCompat(SUMMARY_ID, b.build());
+    }
+
+    private void startFgCompat(int id, Notification n) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(id, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(id, n);
+            }
+            isForeground = true;
+        } catch (Exception ignored) {}
+    }
+
+    private void checkStopForeground() {
+        if (!hasAnyOngoing()) {
+            if (isForeground) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_REMOVE);
+                } else {
+                    stopForeground(true);
+                }
+                isForeground = false;
+            }
+            stopSelf();
+        }
+    }
+
+    private void rerenderAllOngoing() {
+        synchronized (TASKS) {
+            for (TaskSnapshot t : TASKS.values()) {
+                renderPool.execute(() -> {
+                    if (nm != null) nm.notify(notifIdFor(t.id), buildTaskNotification(t));
+                });
+            }
+        }
+        updateSummaryNotification();
+    }
+
+    private Notification buildTaskNotification(TaskSnapshot t) {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        boolean privacyMode = prefs.getBoolean("privacyMode", false);
+
+        String channel = "COMPLETED".equals(t.status) && !t.muted
+                ? CHANNEL_COMPLETED
+                : ("ERROR".equals(t.status) ? CHANNEL_ALERTS : CHANNEL_ACTIVE);
+
+        Bitmap raw = ThumbnailProcessor.loadRawThumbnail(this, t.id, t.thumbnailUrl);
+        Bitmap thumb = ThumbnailProcessor.buildNotificationThumbnail(raw, 220, 140, t.quality, t.percent, t.status);
+        Bitmap thumbSmall = ThumbnailProcessor.buildNotificationThumbnail(raw, 96, 72, null, t.percent, t.status);
+        Bitmap blurredBg = ThumbnailProcessor.buildBlurredBackground(raw, 640, 220);
+
+        int collapsedId = getResources().getIdentifier("notification_download_collapsed", "layout", getPackageName());
+        int expandedId = getResources().getIdentifier("notification_download_expanded", "layout", getPackageName());
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, channel)
+                .setSmallIcon("COMPLETED".equals(t.status)
+                        ? android.R.drawable.stat_sys_download_done
+                        : ("ERROR".equals(t.status) ? android.R.drawable.stat_notify_error : R.drawable.ic_stat_streamvault))
+                .setOngoing(t.isOngoing())
+                .setAutoCancel(!t.isOngoing())
+                .setOnlyAlertOnce(t.isOngoing())
+                .setGroup(GROUP_KEY)
+                .setContentIntent(launchAppIntent("COMPLETED".equals(t.status) ? "history" : "queue"));
+
+        // Lock screen visibility + privacy redaction
+        if (privacyMode) {
+            builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE);
+            Notification publicVer = new NotificationCompat.Builder(this, channel)
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setContentTitle("StreamVault")
+                    .setContentText("COMPLETED".equals(t.status) ? "Media download completed" : "Downloading media…")
+                    .setOngoing(t.isOngoing())
+                    .build();
+            builder.setPublicVersion(publicVer);
+        } else {
+            builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        }
+
+        // Content text fallback + Custom RemoteViews
+        String statusLine = buildStatusText(t);
+        String telemetryLine = buildTelemetryText(t);
+        builder.setContentTitle(t.title + (t.quality != null && !t.quality.isEmpty() ? " [" + t.quality + "]" : ""));
+        builder.setContentText(statusLine);
+
+        boolean indet = "MERGING".equals(t.status) || "EMBEDDING METADATA".equals(t.status) || "FETCHING INFO".equals(t.status) || "QUEUED".equals(t.status);
+        if (collapsedId != 0 && expandedId != 0) {
+            RemoteViews collapsedRv = new RemoteViews(getPackageName(), collapsedId);
+            int cThumb = id("notif_thumb"), cTitle = id("notif_title"), cPct = id("notif_percent"), cProg = id("notif_progress");
+            if (cThumb != 0) collapsedRv.setImageViewBitmap(cThumb, thumbSmall);
+            if (cTitle != 0) collapsedRv.setTextViewText(cTitle, t.title);
+            if (cPct != 0) collapsedRv.setTextViewText(cPct, t.isOngoing() ? (indet ? "…" : t.percent + "%") : statusLine);
+            if (cProg != 0) {
+                if (t.isOngoing()) {
+                    collapsedRv.setViewVisibility(cProg, View.VISIBLE);
+                    collapsedRv.setProgressBar(cProg, 100, Math.max(0, Math.min(100, t.percent)), indet);
+                } else {
+                    collapsedRv.setViewVisibility(cProg, View.GONE);
+                }
+            }
+
+            RemoteViews expandedRv = new RemoteViews(getPackageName(), expandedId);
+            int bgId = id("notif_bg"), thumbId = id("notif_thumb"), titleId = id("notif_title"),
+                    qualId = id("notif_quality"), pctId = id("notif_percent"), progId = id("notif_progress"),
+                    telId = id("notif_telemetry"), durId = id("notif_duration");
+            if (bgId != 0) expandedRv.setImageViewBitmap(bgId, blurredBg);
+            if (thumbId != 0) expandedRv.setImageViewBitmap(thumbId, thumb);
+            if (titleId != 0) expandedRv.setTextViewText(titleId, t.title);
+            if (qualId != 0) {
+                if (t.quality != null && !t.quality.isEmpty()) {
+                    expandedRv.setViewVisibility(qualId, View.VISIBLE);
+                    expandedRv.setTextViewText(qualId, t.quality);
+                } else {
+                    expandedRv.setViewVisibility(qualId, View.GONE);
+                }
+            }
+            if (pctId != 0) expandedRv.setTextViewText(pctId, statusLine);
+            if (progId != 0) {
+                if (t.isOngoing()) {
+                    expandedRv.setViewVisibility(progId, View.VISIBLE);
+                    expandedRv.setProgressBar(progId, 100, Math.max(0, Math.min(100, t.percent)), indet);
+                } else {
+                    expandedRv.setViewVisibility(progId, View.GONE);
+                }
+            }
+            if (telId != 0) expandedRv.setTextViewText(telId, telemetryLine);
+            if (durId != 0) {
+                if (t.durationText != null && !t.durationText.isEmpty()) {
+                    expandedRv.setViewVisibility(durId, View.VISIBLE);
+                    expandedRv.setTextViewText(durId, "Duration: " + t.durationText);
+                } else {
+                    expandedRv.setViewVisibility(durId, View.GONE);
+                }
+            }
+            builder.setStyle(new NotificationCompat.DecoratedCustomViewStyle());
+            builder.setCustomContentView(collapsedRv);
+            builder.setCustomBigContentView(expandedRv);
+        } else {
+            builder.setLargeIcon(thumb);
+            if (t.isOngoing()) {
+                builder.setProgress(100, Math.max(0, Math.min(100, t.percent)), indet);
+            }
+        }
+
+        // Context-aware interactive notification buttons
+        int nid = notifIdFor(t.id);
+        if ("DOWNLOADING".equals(t.status) || "QUEUED".equals(t.status) || "FETCHING INFO".equals(t.status)) {
+            builder.addAction(R.drawable.ic_notif_pause, "Pause", actionPendingIntent(NotificationActionReceiver.ACTION_PAUSE, t, nid, 1));
+            builder.addAction(R.drawable.ic_notif_cancel, "Cancel", actionPendingIntent(NotificationActionReceiver.ACTION_CANCEL, t, nid, 2));
+        } else if ("PAUSED".equals(t.status)) {
+            builder.addAction(R.drawable.ic_notif_play, "Resume", actionPendingIntent(NotificationActionReceiver.ACTION_RESUME, t, nid, 3));
+            builder.addAction(R.drawable.ic_notif_cancel, "Cancel", actionPendingIntent(NotificationActionReceiver.ACTION_CANCEL, t, nid, 4));
+        } else if ("MERGING".equals(t.status) || "EMBEDDING METADATA".equals(t.status)) {
+            builder.addAction(R.drawable.ic_notif_cancel, "Cancel", actionPendingIntent(NotificationActionReceiver.ACTION_CANCEL, t, nid, 5));
+        } else if ("COMPLETED".equals(t.status)) {
+            if (t.filepath != null && !t.filepath.isEmpty()) {
+                builder.addAction(R.drawable.ic_notif_open, "Open", actionPendingIntent(NotificationActionReceiver.ACTION_OPEN, t, nid, 6));
+                builder.addAction(R.drawable.ic_notif_share, "Share", actionPendingIntent(NotificationActionReceiver.ACTION_SHARE, t, nid, 7));
+            }
+        } else if ("ERROR".equals(t.status) || "STOPPED".equals(t.status)) {
+            builder.addAction(R.drawable.ic_notif_retry, "Retry", actionPendingIntent(NotificationActionReceiver.ACTION_RETRY, t, nid, 8));
+            builder.addAction(R.drawable.ic_notif_cancel, "Dismiss", actionPendingIntent(NotificationActionReceiver.ACTION_DISMISS, t, nid, 9));
+        }
+
+        return builder.build();
+    }
+
+    private void updateSummaryNotification() {
+        int activeCount;
+        synchronized (TASKS) {
+            activeCount = TASKS.size();
+        }
+        if (nm == null) return;
+        if (activeCount < 2 && completedCountSession < 2) {
+            nm.cancel(SUMMARY_ID);
+            return;
+        }
+        String summaryText = activeCount >= 2
+                ? String.format(Locale.US, "%d active downloads • %d completed (%s)",
+                        activeCount, completedCountSession, fmtBytes(completedBytesSession))
+                : String.format(Locale.US, "%d files • %s",
+                        completedCountSession, fmtBytes(completedBytesSession));
+
+        Notification summary = new NotificationCompat.Builder(this, CHANNEL_ACTIVE)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle("StreamVault Downloads")
+                .setContentText(summaryText)
+                .setStyle(new NotificationCompat.InboxStyle().setSummaryText(summaryText))
+                .setGroup(GROUP_KEY)
+                .setGroupSummary(true)
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(activeCount == 0)
+                .setOngoing(activeCount > 0)
+                .build();
+        nm.notify(SUMMARY_ID, summary);
+    }
+
+    private void postAlertNotification(String title, String msg, int id) {
+        if (nm == null) return;
+        Notification n = new NotificationCompat.Builder(this, CHANNEL_ALERTS)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle(title != null ? title : "StreamVault Alert")
+                .setContentText(msg != null ? msg : "")
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(msg))
+                .setAutoCancel(true)
+                .setContentIntent(launchAppIntent("queue"))
+                .build();
+        nm.notify(id, n);
+    }
+
+    private String buildStatusText(TaskSnapshot t) {
+        switch (t.status) {
+            case "DOWNLOADING":
+                return t.percent + "% Downloaded";
+            case "MERGING":
+                return "Merging & Embedding Thumbnail…";
+            case "EMBEDDING METADATA":
+                return "Embedding Metadata & Artwork…";
+            case "PAUSED":
+                return "Paused • " + t.percent + "%";
+            case "QUEUED":
+                return "Queued…";
+            case "FETCHING INFO":
+                return "Fetching media info…";
+            case "COMPLETED":
+                return "Completed • " + fmtBytes(t.total) + " • Downloads/StreamVault";
+            case "ERROR":
+                return "Failed: " + (t.error != null && !t.error.isEmpty() ? t.error : "Check link & retry");
+            default:
+                return t.status;
+        }
+    }
+
+    private String buildTelemetryText(TaskSnapshot t) {
+        if ("DOWNLOADING".equals(t.status)) {
+            String sizePart = t.total > 0 ? (fmtBytes(t.downloaded) + " / " + fmtBytes(t.total)) : fmtBytes(t.downloaded);
+            String spdPart = t.speed > 0
+                    ? fmtBytes((long) t.speed) + "/s" + (t.avgSpeed > 0 ? " • avg " + fmtBytes((long) t.avgSpeed) + "/s" : "")
+                    : "—";
+            String etaPart = t.etaSeconds >= 0 ? "ETA " + fmtEta((long) t.etaSeconds) : "";
+            return sizePart + "  •  " + spdPart + (etaPart.isEmpty() ? "" : "  •  " + etaPart);
+        }
+        if ("COMPLETED".equals(t.status)) {
+            return "Saved to Downloads/StreamVault";
+        }
+        if ("PAUSED".equals(t.status) && t.total > 0) {
+            return fmtBytes(t.downloaded) + " / " + fmtBytes(t.total) + " saved (.part)";
+        }
+        return "StreamVault Media Engine";
+    }
+
+    private int id(String resName) {
+        return getResources().getIdentifier(resName, "id", getPackageName());
+    }
+
+    private PendingIntent launchAppIntent(String route) {
+        Intent i = new Intent(this, MainActivity.class);
+        i.putExtra("streamvault_route", route);
+        i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return PendingIntent.getActivity(this, route.hashCode(), i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private PendingIntent actionPendingIntent(String action, TaskSnapshot t, int notifId, int reqOffset) {
+        Intent i = new Intent(this, NotificationActionReceiver.class);
+        i.setAction(action);
+        i.putExtra(NotificationActionReceiver.EXTRA_TASK_ID, t.id);
+        i.putExtra(NotificationActionReceiver.EXTRA_FILE_PATH, t.filepath);
+        i.putExtra(NotificationActionReceiver.EXTRA_TITLE, t.title);
+        i.putExtra(NotificationActionReceiver.EXTRA_NOTIF_ID, notifId);
+        int reqCode = notifId * 10 + reqOffset;
+        return PendingIntent.getBroadcast(this, reqCode, i,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private void createChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || nm == null) return;
+        NotificationChannel active = new NotificationChannel(
+                CHANNEL_ACTIVE, "Active Downloads", NotificationManager.IMPORTANCE_LOW);
+        active.setDescription("Silent progress updates for active StreamVault downloads");
+        active.setShowBadge(false);
+        active.enableVibration(false);
+        active.setSound(null, null);
+
+        NotificationChannel completed = new NotificationChannel(
+                CHANNEL_COMPLETED, "Completed Downloads", NotificationManager.IMPORTANCE_HIGH);
+        completed.setDescription("Alerts when a download finishes");
+        completed.enableVibration(true);
+
+        NotificationChannel alerts = new NotificationChannel(
+                CHANNEL_ALERTS, "Download Alerts & Warnings", NotificationManager.IMPORTANCE_DEFAULT);
+        alerts.setDescription("Network disconnects, low storage, duplicate files, and failures");
+
+        nm.createNotificationChannel(active);
+        nm.createNotificationChannel(completed);
+        nm.createNotificationChannel(alerts);
+    }
+
+    private void persistTasks() {
+        try {
+            JSONObject root = new JSONObject();
+            synchronized (TASKS) {
+                for (Map.Entry<String, TaskSnapshot> e : TASKS.entrySet()) {
+                    root.put(e.getKey(), e.getValue().toJson());
+                }
+            }
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_TASKS_JSON, root.toString())
+                    .apply();
+        } catch (Exception ignored) {}
+    }
+
+    private void restorePersistedTasks() {
+        try {
+            String raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_TASKS_JSON, "");
+            if (raw == null || raw.isEmpty()) return;
+            JSONObject root = new JSONObject(raw);
+            synchronized (TASKS) {
+                Iterator<String> keys = root.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    TaskSnapshot t = TaskSnapshot.fromJson(root.getJSONObject(k));
+                    if (t.isOngoing()) TASKS.put(k, t);
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void registerNetworkMonitor() {
+        cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) return;
+        netCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(@NonNull Network network) {
+                if (wasDisconnected) {
+                    wasDisconnected = false;
+                    if (nm != null) nm.cancel(NETWORK_ALERT_ID);
+                    SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+                    boolean wifiOnly = prefs.getBoolean("wifiOnly", false);
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                    boolean isWifi = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+                    if (!wifiOnly || isWifi) {
+                        StreamVaultNotificationPlugin.dispatchNetworkRestored();
+                    }
+                }
+            }
+
+            @Override
+            public void onLost(@NonNull Network network) {
+                if (hasAnyOngoing()) {
+                    wasDisconnected = true;
+                    postAlertNotification("Waiting for network…",
+                            "Connection lost. StreamVault will resume interrupted downloads automatically.",
+                            NETWORK_ALERT_ID);
+                }
+            }
+        };
+        try {
+            cm.registerNetworkCallback(new NetworkRequest.Builder().build(), netCallback);
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        if (cm != null && netCallback != null) {
+            try { cm.unregisterNetworkCallback(netCallback); } catch (Exception ignored) {}
+        }
+        renderPool.shutdownNow();
+    }
+
+    @Nullable
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private static String fmtBytes(long b) {
+        if (b <= 0) return "0 B";
+        if (b < 1024) return b + " B";
+        double kb = b / 1024.0;
+        if (kb < 1024) return String.format(Locale.US, "%.0f KB", kb);
+        double mb = kb / 1024.0;
+        if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb);
+        double gb = mb / 1024.0;
+        return String.format(Locale.US, "%.2f GB", gb);
+    }
+
+    private static String fmtEta(long s) {
+        if (s < 0) return "—";
+        long h = s / 3600;
+        long m = (s % 3600) / 60;
+        long x = s % 60;
+        if (h > 0) return String.format(Locale.US, "%dh %dm", h, m);
+        if (m > 0) return String.format(Locale.US, "%dm %ds", m, x);
+        return x + "s";
+    }
+}

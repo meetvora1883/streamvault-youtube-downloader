@@ -1,0 +1,423 @@
+package com.streamvault.app;
+
+import android.app.Application;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.media.MediaScannerConnection;
+import android.net.Uri;
+import android.os.Environment;
+import android.os.StatFs;
+import android.provider.MediaStore;
+
+import androidx.activity.result.ActivityResult;
+import androidx.core.content.FileProvider;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.yausername.aria2c.Aria2c;
+import com.yausername.ffmpeg.FFmpeg;
+import com.yausername.youtubedl_android.YoutubeDL;
+import com.yausername.youtubedl_android.YoutubeDLException;
+import com.yausername.youtubedl_android.YoutubeDLRequest;
+import com.yausername.youtubedl_android.YoutubeDLResponse;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Runs the bundled yt-dlp (Python) and FFmpeg on the phone. The web UI calls these methods
+ * through Capacitor; no network server is involved.
+ */
+@CapacitorPlugin(name = "StudioEngine")
+public class StudioEngine extends Plugin {
+    private final ExecutorService pool = Executors.newCachedThreadPool();
+    private final AtomicBoolean updating = new AtomicBoolean(false);
+    private boolean ready = false;
+
+    public static File getDownloadDir(android.content.Context ctx) {
+        File base = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+        if (base == null) base = new File(ctx.getFilesDir(), "downloads");
+        File dir = new File(base, "StreamVault");
+        dir.mkdirs();
+        return dir;
+    }
+
+    private File downloadDir() {
+        return getDownloadDir(getContext());
+    }
+
+    private File cookieFile() {
+        return new File(getContext().getFilesDir(), "cookies.txt");
+    }
+
+    private static String message(Exception e) {
+        StringBuilder sb = new StringBuilder();
+        String m = e.getMessage();
+        if (m != null && !m.isEmpty()) sb.append(m);
+        if (e instanceof YoutubeDLException) {
+            Throwable c = e.getCause();
+            if (c != null && c.getMessage() != null && !c.getMessage().isEmpty()) {
+                sb.append("\n").append(c.getMessage());
+            }
+        }
+        String out = sb.toString().trim();
+        return out.isEmpty() ? e.getClass().getSimpleName() : out;
+    }
+
+    /** Turns ["-f","best","--no-playlist"] into yt-dlp options (an option followed by a non-option is its value). */
+    private static void addArgs(YoutubeDLRequest req, JSArray args) throws Exception {
+        List<String> list = new ArrayList<>();
+        if (args != null) for (int i = 0; i < args.length(); i++) list.add(args.getString(i));
+        for (int i = 0; i < list.size(); i++) {
+            String a = list.get(i);
+            if (a.startsWith("-") && i + 1 < list.size() && !list.get(i + 1).startsWith("-")) {
+                req.addOption(a, list.get(i + 1));
+                i++;
+            } else {
+                req.addOption(a);
+            }
+        }
+    }
+
+    public static void cancelProcess(String id) {
+        if (id == null) return;
+        try {
+            YoutubeDL.getInstance().destroyProcessById(id);
+        } catch (Exception ignored) {
+        }
+    }
+
+    @PluginMethod
+    public void init(final PluginCall call) {
+        pool.execute(() -> {
+            try {
+                synchronized (StudioEngine.this) {
+                    if (!ready) {
+                        Application app = (Application) getContext().getApplicationContext();
+                        YoutubeDL.getInstance().init(app);
+                        FFmpeg.getInstance().init(app);
+                        try { Aria2c.getInstance().init(app); } catch (Exception ignored) {}
+                        ready = true;
+                    }
+                }
+                JSObject r = new JSObject();
+                r.put("downloadDir", downloadDir().getAbsolutePath());
+                r.put("cookies", cookieFile().exists());
+                r.put("cookiesPath", cookieFile().getAbsolutePath());
+                call.resolve(r);
+            } catch (Exception e) {
+                call.reject(message(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void getInfo(final PluginCall call) {
+        final String url = call.getString("url");
+        final JSArray args = call.getArray("args");
+        pool.execute(() -> {
+            try {
+                YoutubeDLRequest req = new YoutubeDLRequest(url);
+                req.addOption("-J");
+                addArgs(req, args);
+                YoutubeDLResponse res = YoutubeDL.getInstance().execute(req, null, null);
+                JSObject o = new JSObject();
+                o.put("json", res.getOut());
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(message(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void download(final PluginCall call) {
+        final String id = call.getString("id");
+        final String url = call.getString("url");
+        final JSArray args = call.getArray("args");
+        pool.execute(() -> {
+            try {
+                YoutubeDLRequest req = new YoutubeDLRequest(url);
+                addArgs(req, args);
+                YoutubeDLResponse res = YoutubeDL.getInstance().execute(req, id, (progress, eta, line) -> {
+                    JSObject p = new JSObject();
+                    p.put("id", id);
+                    p.put("percent", progress);
+                    p.put("eta", eta);
+                    p.put("line", line);
+                    notifyListeners("progress", p);
+                    return kotlin.Unit.INSTANCE;
+                });
+                JSObject o = new JSObject();
+                o.put("out", res.getOut());
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(message(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void cancel(PluginCall call) {
+        cancelProcess(call.getString("id"));
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void storageInfo(PluginCall call) {
+        try {
+            StatFs fs = new StatFs(downloadDir().getAbsolutePath());
+            JSObject o = new JSObject();
+            o.put("free", fs.getAvailableBytes());
+            o.put("dir", downloadDir().getAbsolutePath());
+            call.resolve(o);
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+
+    /** Only files inside the app's own download folder may be touched. */
+    private File inside(String path) throws Exception {
+        File f = new File(path).getCanonicalFile();
+        String root = downloadDir().getCanonicalPath() + File.separator;
+        if (!f.getPath().startsWith(root)) throw new Exception("Path is outside the app's download folder");
+        return f;
+    }
+
+    @PluginMethod
+    public void fileInfo(PluginCall call) {
+        try {
+            File f = inside(call.getString("path"));
+            JSObject o = new JSObject();
+            o.put("exists", f.isFile());
+            o.put("size", f.isFile() ? f.length() : 0);
+            call.resolve(o);
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+
+    @PluginMethod
+    public void fileInfos(PluginCall call) {
+        try {
+            JSArray paths = call.getArray("paths");
+            JSArray out = new JSArray();
+            for (int i = 0; i < paths.length(); i++) {
+                JSObject o = new JSObject();
+                try {
+                    File f = inside(paths.getString(i));
+                    o.put("exists", f.isFile());
+                    o.put("size", f.isFile() ? f.length() : 0);
+                } catch (Exception e) {
+                    o.put("exists", false);
+                    o.put("size", 0);
+                }
+                out.put(o);
+            }
+            JSObject r = new JSObject();
+            r.put("infos", out);
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+
+    @PluginMethod
+    public void deleteFile(PluginCall call) {
+        try {
+            inside(call.getString("path")).delete();
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+
+    @PluginMethod
+    public void findFileById(PluginCall call) {
+        String vid = call.getString("videoId", "");
+        File best = null;
+        if (vid != null && !vid.isEmpty()) {
+            File[] files = downloadDir().listFiles();
+            if (files != null) {
+                for (File f : files) {
+                    if (!f.isFile()) continue;
+                    String n = f.getName();
+                    if (n.endsWith(".part") || n.endsWith(".ytdl")) continue;
+                    if (n.contains("[" + vid + "]") && (best == null || f.lastModified() > best.lastModified())) {
+                        best = f;
+                    }
+                }
+            }
+        }
+        JSObject o = new JSObject();
+        o.put("path", best != null ? best.getAbsolutePath() : "");
+        o.put("size", best != null ? best.length() : 0);
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void saveCookies(PluginCall call) {
+        try (FileOutputStream os = new FileOutputStream(cookieFile())) {
+            os.write(call.getString("text", "").getBytes(StandardCharsets.UTF_8));
+            JSObject o = new JSObject();
+            o.put("path", cookieFile().getAbsolutePath());
+            call.resolve(o);
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+
+    @PluginMethod
+    public void deleteCookies(PluginCall call) {
+        cookieFile().delete();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void updateEngine(PluginCall call) {
+        updateYtdlp(call);
+    }
+
+    @PluginMethod
+    public void updateYtdlp(final PluginCall call) {
+        if (!updating.compareAndSet(false, true)) {
+            call.reject("Engine update already in progress");
+            return;
+        }
+        pool.execute(() -> {
+            try {
+                Application app = (Application) getContext().getApplicationContext();
+                YoutubeDL.UpdateStatus status = YoutubeDL.getInstance()
+                        .updateYoutubeDL(app, YoutubeDL.UpdateChannel._NIGHTLY);
+                JSObject o = new JSObject();
+                o.put("status", status != null ? status.name() : "DONE");
+                o.put("updated", status == YoutubeDL.UpdateStatus.DONE);
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(message(e));
+            } finally {
+                updating.set(false);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void loginYouTube(PluginCall call) {
+        Intent intent = new Intent(getContext(), YouTubeLoginActivity.class);
+        startActivityForResult(call, intent, "onYouTubeLoginResult");
+    }
+
+    @ActivityCallback
+    private void onYouTubeLoginResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        boolean saved = cookieFile().exists() && cookieFile().length() > 30;
+        JSObject o = new JSObject();
+        o.put("cookies", saved);
+        o.put("path", cookieFile().getAbsolutePath());
+        call.resolve(o);
+    }
+
+    public static String mime(String name) {
+        String n = name == null ? "" : name.toLowerCase();
+        if (n.endsWith(".mp4")) return "video/mp4";
+        if (n.endsWith(".mkv")) return "video/x-matroska";
+        if (n.endsWith(".webm")) return "video/webm";
+        if (n.endsWith(".mp3")) return "audio/mpeg";
+        if (n.endsWith(".m4a")) return "audio/mp4";
+        if (n.endsWith(".opus") || n.endsWith(".ogg")) return "audio/ogg";
+        return "application/octet-stream";
+    }
+
+    /** Copies a finished file into the public Downloads/StreamVault folder and triggers MediaScanner. */
+    @PluginMethod
+    public void saveToDownloads(final PluginCall call) {
+        pool.execute(() -> {
+            try {
+                File src = inside(call.getString("path"));
+                if (!src.isFile()) throw new Exception("The file no longer exists");
+                String mimeType = mime(src.getName());
+                ContentResolver resolver = getContext().getContentResolver();
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.MediaColumns.DISPLAY_NAME, src.getName());
+                v.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/StreamVault");
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) throw new Exception("Couldn't create the file in Downloads");
+                try (InputStream in = new FileInputStream(src); OutputStream out = resolver.openOutputStream(uri)) {
+                    if (out == null) throw new Exception("Couldn't write to Downloads");
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                File publicFile = new File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "StreamVault/" + src.getName()
+                );
+                MediaScannerConnection.scanFile(
+                    getContext(),
+                    new String[]{ publicFile.getAbsolutePath() },
+                    new String[]{ mimeType },
+                    null
+                );
+                JSObject o = new JSObject();
+                o.put("location", "Downloads/StreamVault/" + src.getName());
+                o.put("uri", uri.toString());
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(message(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openFile(PluginCall call) {
+        try {
+            File f = inside(call.getString("path"));
+            if (!f.isFile()) throw new Exception("File not found");
+            Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", f);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, mime(f.getName()));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+
+    @PluginMethod
+    public void shareFile(PluginCall call) {
+        try {
+            File f = inside(call.getString("path"));
+            if (!f.isFile()) throw new Exception("File not found");
+            Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", f);
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType(mime(f.getName()));
+            intent.putExtra(Intent.EXTRA_STREAM, uri);
+            String title = call.getString("title", f.getName());
+            intent.putExtra(Intent.EXTRA_SUBJECT, title);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            Intent chooser = Intent.createChooser(intent, "Share via StreamVault");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(chooser);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+}

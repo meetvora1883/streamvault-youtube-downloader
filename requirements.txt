@@ -1,0 +1,9 @@
+yt-dlp[default]
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-dotenv>=1.0
+python-multipart>=0.0.9
+mutagen>=1.47
+pytest>=8.0
+httpx>=0.27
+pyinstaller>=6.5

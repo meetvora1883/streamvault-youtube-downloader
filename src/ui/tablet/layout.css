@@ -1,0 +1,11 @@
+/* Tablet: touch targets, bottom navigation, two-column grids when space allows */
+@media (min-width:600px) and (max-width:899.98px){
+  :root{--control-h:46px}
+  #app{grid-template-columns:minmax(0,1fr);height:calc(100dvh - 64px - var(--sab))}body.has-titlebar #app{height:calc(100dvh - 100px)}
+  #nav,#side,#rz{display:none}
+  #bottomnav{display:flex;position:fixed;left:0;right:0;bottom:0;padding-bottom:var(--sab);background:var(--surface);border-top:1px solid var(--border);z-index:90}
+  #bottomnav a{padding:10px 0 8px;font-size:12px}
+  #main{padding:20px 22px}.dl-grid{grid-template-columns:1fr 1fr;align-items:start}.dl-grid>.wide{grid-column:1/-1}
+  .btn.sm{height:38px}.btn.icon.sm{width:38px}.set-row{grid-template-columns:1fr 1fr}.filters{grid-template-columns:1fr 1fr}
+}
+@media (min-width:600px) and (max-width:899.98px){.input,.dd-btn,.dd-search{font-size:16px}}

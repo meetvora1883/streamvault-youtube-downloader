@@ -1,0 +1,335 @@
+/* Standalone Android engine. When the app runs inside the Android shell, this module answers the same
+   API calls the UI normally sends to a server, using a native plugin that runs the bundled yt-dlp + FFmpeg
+   on the phone. State (queue, history, settings, themes) lives in the app's own storage. No network
+   server, address or pairing is involved. Outside the Android shell this file does nothing. */
+(function (S) {
+  const cap = window.Capacitor; const plugin = cap && cap.Plugins && cap.Plugins.StudioEngine;
+  const N = S.native = { active: !!(plugin && (!cap.isNativePlatform || cap.isNativePlatform())) };
+  if (!N.active) return;
+  const E = (m, status = 400) => Object.assign(new Error(m), { status });
+  const DEFAULTS = { download_dir: 'auto', max_concurrent: 2, container: 'mp4', video_codec: 'any', audio_format: 'mp3', audio_bitrate: '320', output_template: '%(title)s [%(id)s].%(ext)s', playlist: false, subtitles: false, subtitle_langs: 'en', embed_metadata: true, embed_thumbnail: true, retries: 3, retry_delay: 5, timeout: 30, proxy: '', cookie_browser: 'none', language: 'en', theme: 'obsidian', auto_update_check: false, sidebar_collapsed: false };
+  const LIM = { max_concurrent: [1, 8], retries: [0, 20], retry_delay: [0, 300], timeout: [5, 300] };
+  const ENUM = { container: ['mp4', 'mkv', 'webm'], video_codec: ['any', 'avc1', 'vp9', 'av01'], audio_format: ['mp3', 'm4a', 'original'], audio_bitrate: ['320', '256', '192', '128'], language: ['en', 'es', 'fr', 'de', 'pt', 'hi', 'ja'], cookie_browser: ['none'] };
+  const ACTIVE = ['FETCHING INFO', 'DOWNLOADING', 'MERGING', 'EMBEDDING METADATA'], TERMINAL = ['COMPLETED', 'STOPPED', 'ERROR'];
+  const ld = (k, d) => S.store.get('n.' + k, d), sv = (k, v) => S.store.set('n.' + k, v);
+  let settings = { ...DEFAULTS, ...ld('settings', {}) }, tasks = ld('tasks', []), history = ld('history', []), themes = ld('themes', []);
+  let engine = { downloadDir: '', ytdlp: 'bundled', cookies: false }; const ctls = {}; let lastEmit = {};
+  tasks.forEach((t) => { if (ACTIVE.includes(t.status)) t.status = 'QUEUED'; });
+  const saveTasks = S.debounce(() => sv('tasks', tasks), 300);
+  const emit = (m) => S.ws._emit && S.ws._emit(m);
+
+  /* ---------- helpers ported from the server engine ---------- */
+  const validateUrl = (u) => { u = (u || '').trim(); if (!/^https?:\/\/[^\s]{3,2040}$/.test(u)) throw E('Enter a full http(s) link', 422); return u; };
+  function extractYtdlpError(msg) {
+    const clean = String(msg || '').replace(/\x1b\[[0-9;]*m/g, '').trim();
+    if (!clean) return '';
+    const lines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const errLine = [...lines].reverse().find((l) => /^ERROR:/i.test(l));
+    const chosen = (errLine ? errLine.replace(/^ERROR:\s*/i, '') : lines[lines.length - 1]) || clean;
+    return chosen.length > 220 ? chosen.slice(0, 217) + '…' : chosen;
+  }
+  const NO_RETRY = /(sign in|confirm you.?re not a bot|cookies|private video|unavailable|unsupported url|requested format|postprocessing|atomicparsley|mutagen|ffmpeg|http error 403|403 forbidden|no space|copyright|geo.?blocked|age.?restricted)/i;
+  function friendly(msg) {
+    const raw = extractYtdlpError(msg);
+    const t = String(msg || '').toLowerCase();
+    const table = [
+      ['unsupported url', 'This link isn’t supported.'],
+      ['private video', 'This video is private. Upload cookies.txt for an account that can view it.'],
+      ['sign in', 'Sign-in is required. Upload cookies.txt in Settings.'],
+      ['confirm you', 'YouTube bot check triggered. Upload cookies.txt in Settings.'],
+      ['cookies', 'Cookies are missing or expired. Upload a fresh cookies.txt.'],
+      ['no space', 'The phone is out of storage. Free some space and retry.'],
+      ['requested format', 'That quality isn’t available for this video. Pick another.'],
+      ['atomicparsley', 'Thumbnail embedding failed (AtomicParsley/mutagen unavailable on Android).'],
+      ['mutagen', 'Thumbnail embedding failed (mutagen unavailable on Android).'],
+      ['postprocessing', 'Post-processing failed: ' + (raw || 'FFmpeg/metadata error')],
+      ['403', 'Access forbidden (HTTP 403). Try refreshing link or cookies.'],
+      ['unable to download', 'Network problem. Check your connection and retry.'],
+      ['timed out', 'The connection timed out. Retry or raise the timeout in Settings.'],
+      ['geo', 'This video isn’t available in your region.'],
+    ];
+    for (const [k, m] of table) if (t.includes(k)) return raw && !m.includes(raw) ? `${m} (${raw})` : m;
+    return raw || 'Download failed. Check the link and try again.';
+  }
+  const LABELS = { 4320: '8K', 2160: '4K', 1440: '2K', 1080: '1080p', 720: '720p', 480: '480p', 360: '360p' };
+  const CODEC_RANK = { av01: 3, vp09: 2, vp9: 2, avc1: 1 };
+  const infoCache = new Map();
+  const INFO_TTL = 5 * 60 * 1000;
+  const estimate = (f, dur) => { if (f.filesize) return [f.filesize, false]; if (f.filesize_approx) return [f.filesize_approx, true]; const tbr = f.vbr || f.tbr; return tbr && dur ? [Math.round(tbr * 1000 / 8 * dur), true] : [null, true]; };
+  const none = (c) => !c || c === 'none';
+  const normCodec = (vc) => {
+    const s = String(vc || '').split('.')[0].toLowerCase();
+    if (s === 'vp09') return 'vp9';
+    if (s.startsWith('av01')) return 'av01';
+    if (s.startsWith('avc1')) return 'avc1';
+    return s;
+  };
+  function matrix(info) {
+    const dur = info.duration, fm = info.formats || [];
+    const audios = fm.filter((f) => none(f.vcodec) && !none(f.acodec));
+    const pickA = (exts) => audios.reduce((a, f) => {
+      if (!a) return f;
+      const sA = [!!a.filesize, exts.includes(a.ext), a.abr || 0];
+      const sF = [!!f.filesize, exts.includes(f.ext), f.abr || 0];
+      for (let i = 0; i < 3; i++) if (sF[i] !== sA[i]) return sF[i] > sA[i] ? f : a;
+      return a;
+    }, null);
+    const ba = pickA(['m4a']), m4a = pickA(['m4a']), webmA = pickA(['webm', 'opus']);
+    const [aSize, aEst] = ba ? estimate(ba, dur) : [0, false];
+    const [m4aSize] = m4a ? estimate(m4a, dur) : [aSize, aEst];
+    const [webmSize] = webmA ? estimate(webmA, dur) : [aSize, aEst];
+    const audio_sizes = { mp4: m4aSize || 0, webm: webmSize || 0, mkv: aSize || 0 };
+    const byH = new Map();
+    const cmp = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] - b[i]; return 0; };
+    for (const f of fm) {
+      if (!f.height || none(f.vcodec)) continue;
+      const proto = String(f.protocol || '').toLowerCase();
+      const isDirect = !proto || proto === 'https' || proto === 'http' ? 1 : 0;
+      const [vSize, vEst] = estimate(f, dur);
+      const hasA = !none(f.acodec);
+      const addA = hasA ? 0 : (aSize || 0);
+      const vc = (f.vcodec || '').split('.')[0];
+      const ck = normCodec(vc) || 'other';
+      const rank = [isDirect, vEst ? 0 : 1, Math.round(f.fps || 0), CODEC_RANK[vc] || 0, f.tbr || 0];
+      const variant = { format_id: f.format_id || null, height: f.height, label: LABELS[f.height] || f.height + 'p', fps: Math.round(f.fps || 0), vcodec: vc, codec_key: ck, container: f.ext, hdr: (f.dynamic_range && f.dynamic_range !== 'SDR') ? f.dynamic_range : null, has_audio: hasA || !!ba, video_bytes: vSize, audio_bytes: addA, size: vSize == null ? null : vSize + addA, estimated: vEst || (!hasA && aEst), _r: rank };
+      if (!byH.has(f.height)) byH.set(f.height, new Map());
+      const cmap = byH.get(f.height);
+      const cur = cmap.get(ck); if (!cur || cmp(variant._r, cur._r) > 0) cmap.set(ck, variant);
+    }
+    return [...byH.entries()].sort((a, b) => b[0] - a[0]).map(([, cmap]) => {
+      const vars = [...cmap.values()];
+      const best = vars.reduce((a, b) => cmp(b._r, a._r) > 0 ? b : a);
+      const codecs = {};
+      vars.forEach(({ _r, ...rest }) => { codecs[rest.codec_key] = rest; });
+      const { _r, ...top } = best;
+      return { ...top, codecs, audio_sizes };
+    });
+  }
+  const audioMatrix = (dur) => [['320', 'STUDIO'], ['256', 'HIGH'], ['192', 'STANDARD'], ['128', 'LITE']].map(([b, n]) => ({ bitrate: b, label: `${b} kbps — ${n}`, size: dur ? Math.round(dur * +b * 1000 / 8) : null, estimated: true }));
+  const CODEC = { avc1: 'avc1', vp9: 'vp09', av01: 'av01' };
+  const selector = (t) => {
+    if (t.mode === 'audio') return 'bestaudio/best';
+    const h = t.height ? `[height<=${t.height}]` : '', c = t.codec && t.codec !== 'any' ? `[vcodec^=${CODEC[t.codec]}]` : '';
+    const k = t.container || settings.container;
+    if (t.format_id) {
+      if (k === 'mp4') return `${t.format_id}+bestaudio[ext=m4a]/${t.format_id}+bestaudio/bestvideo${h}${c}+bestaudio[ext=m4a]/bestvideo${h}+bestaudio/best${h}`;
+      if (k === 'webm') return `${t.format_id}+bestaudio[ext=webm]/${t.format_id}+bestaudio/bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
+      return `${t.format_id}+bestaudio/bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
+    }
+    if (k === 'mp4') return `bestvideo${h}${c}+bestaudio[ext=m4a]/bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
+    if (k === 'webm') return `bestvideo${h}${c}[ext=webm]+bestaudio[ext=webm]/bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
+    return `bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
+  };
+  function netArgs(forInfo = false, fallback = false) {
+    const a = ['--socket-timeout', String(forInfo ? Math.min(settings.timeout, 10) : settings.timeout)];
+    if (forInfo) a.push('--retries', '2');
+    if (settings.proxy) a.push('--proxy', settings.proxy);
+    if (engine.cookies) {
+      a.push('--cookies', engine.cookiesPath, '--extractor-args', 'youtube:skip=hls,translated_subs');
+    } else if (fallback) {
+      a.push('--extractor-args', 'youtube:player_client=web,mweb;skip=hls,translated_subs');
+    } else {
+      a.push('--extractor-args', 'youtube:player_client=tv_embedded,android_vr,mweb;skip=hls,translated_subs');
+    }
+    return a;
+  }
+  function buildArgs(t, dir, opts = {}) {
+    const s = settings;
+    const fmtSel = opts.fallback ? 'bestvideo[height<=1080]+bestaudio/best[height<=1080]/best' : selector(t);
+    const a = [...netArgs(false, !!opts.fallback), '-f', fmtSel, '-o', `${dir}/${s.output_template}`, '--newline', '--no-mtime', '--retries', String(s.retries), '--fragment-retries', String(s.retries), '--print', 'after_move:filepath', '--no-simulate'];
+    if (!(t.playlist && s.playlist)) a.push('--no-playlist');
+    const container = t.container || s.container;
+    const audioFmt = t.audio_format || s.audio_format;
+    if (t.mode === 'audio') { a.push('-x', '--audio-format', audioFmt === 'original' ? 'best' : audioFmt, '--audio-quality', audioFmt === 'original' ? '0' : `${t.bitrate || s.audio_bitrate}K`); }
+    else a.push('--merge-output-format', container);
+    if (s.subtitles) { a.push('--write-subs', '--write-auto-subs', '--sub-langs', s.subtitle_langs || 'en'); if (t.mode === 'video' && ['mp4', 'mkv'].includes(container)) a.push('--embed-subs'); }
+    // On Android, youtubedl-android does not bundle mutagen/AtomicParsley, which MP4/M4A thumbnail embedding requires.
+    const thumbSupportedOnAndroid = (t.mode === 'video' && container === 'mkv') || (t.mode === 'audio' && audioFmt === 'mp3');
+    if (s.embed_thumbnail && !opts.skipThumbnail && thumbSupportedOnAndroid) a.push('--embed-thumbnail', '--convert-thumbnails', 'jpg');
+    if (s.embed_metadata) a.push('--embed-metadata'); return a;
+  }
+  const UNIT = { B: 1, KIB: 1024, MIB: 1048576, GIB: 1073741824, KB: 1e3, MB: 1e6, GB: 1e9 };
+  const toBytes = (n, u) => Math.round(parseFloat(n) * (UNIT[u.toUpperCase()] || 1));
+  const eta = (s) => { if (s == null || s < 0) return null; s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return h ? `${h}h ${m}m ${x}s` : m ? `${m}m ${x}s` : `${x}s`; };
+
+  /* ---------- queue ---------- */
+  const VIEW = ['id', 'url', 'title', 'channel', 'thumbnail', 'mode', 'height', 'codec', 'format_id', 'expected_bytes', 'container', 'audio_format', 'bitrate', 'status', 'stage', 'percent', 'downloaded', 'total', 'downloaded_h', 'total_h', 'speed', 'speed_h', 'eta', 'eta_h', 'duration_h', 'filepath', 'error', 'detail', 'created_at', 'playlist'];
+  const view = (t) => { const v = {}; VIEW.forEach((k) => v[k] = t[k] ?? null); const q = tasks.filter((x) => x.status === 'QUEUED'); const i = q.indexOf(t); v.queue_pos = i >= 0 ? i + 1 : null; return v; };
+  const set = (t, patch, force = true) => { Object.assign(t, patch); saveTasks(); const n = Date.now(); if (!force && n - (lastEmit[t.id] || 0) < 250) return; lastEmit[t.id] = n; emit({ type: 'task', task: view(t) }); };
+  const find = (id) => { const t = tasks.find((x) => x.id === id); if (!t) throw E('Task not found', 404); return t; };
+  const sleep = (ms, ctl) => new Promise((r) => { const t0 = Date.now(); const i = setInterval(() => { if (ctl.stop || ctl.pause || Date.now() - t0 >= ms) { clearInterval(i); r(); } }, 100); });
+  function pump() {
+    while (Object.keys(ctls).length < settings.max_concurrent) { const t = tasks.find((x) => x.status === 'QUEUED' && !ctls[x.id]); if (!t) break; run(t); }
+    document.dispatchEvent(new CustomEvent('queue-pumped'));
+  }
+  async function run(t) {
+    const ctl = ctls[t.id] = { stop: false, pause: false };
+    set(t, { status: 'FETCHING INFO', error: null });
+    try {
+      const attempts = settings.retries + 1; let out = null; let skipThumbnail = false; let fallback = false;
+      for (let a = 0; a < attempts; a++) {
+        if (ctl.stop || ctl.pause) throw new Error('cancel');
+        try { set(t, { status: 'DOWNLOADING' }); out = await plugin.download({ id: t.id, url: t.url, args: buildArgs(t, engine.downloadDir, { skipThumbnail, fallback }) }); break; }
+        catch (e) {
+          if (ctl.stop || ctl.pause) throw new Error('cancel');
+          const rawMsg = String(e && e.message || e || '');
+          if (!skipThumbnail && /(embedthumbnail|atomicparsley|mutagen|convert-thumbnails)/i.test(rawMsg)) {
+            skipThumbnail = true;
+            a--;
+            continue;
+          }
+          if (!fallback && !engine.cookies && /(403|sabr|sign in|bot|requested format)/i.test(rawMsg)) {
+            fallback = true;
+            set(t, { status: 'FETCHING INFO', error: 'Switching to fallback client…' });
+            continue;
+          }
+          if (NO_RETRY.test(rawMsg) || a + 1 >= attempts) throw e;
+          const shortMsg = extractYtdlpError(rawMsg);
+          set(t, { status: 'FETCHING INFO', error: `Retrying (${a + 1}/${settings.retries})…${shortMsg ? ' ' + shortMsg : ''}` });
+          await sleep(settings.retry_delay * 1000, ctl);
+        }
+      }
+      const lines = String(out.out || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+      let fp = [...lines].reverse().find((l) => l.startsWith('/'));
+      if (!fp && plugin.findFileById) {
+        const ym = /(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{11})/.exec(t.url || '');
+        if (ym) { const found = await plugin.findFileById({ videoId: ym[1] }); if (found && found.path) fp = found.path; }
+      }
+      if (!fp) throw new Error('unable to download');
+      const fi = await plugin.fileInfo({ path: fp });
+      if (!fi.exists) throw new Error('unable to download');
+      set(t, { status: 'COMPLETED', percent: 100, filepath: fp, total: fi.size, downloaded: fi.size, error: null, detail: null, speed: null, speed_h: null, eta: null, eta_h: null });
+      history = history.filter((h) => h.id !== t.id); history.unshift({ id: t.id, title: t.title, channel: t.channel, thumbnail: t.thumbnail, url: t.url, filepath: fp, size: fi.size, format: (fp.split('.').pop() || '').toLowerCase(), mode: t.mode, status: 'COMPLETED', completed_at: Date.now() / 1000 }); history = history.slice(0, 1000); sv('history', history);
+      emit({ type: 'completed', task: view(t) });
+      plugin.saveToDownloads({ path: fp }).catch(() => {});
+    } catch (e) {
+      const clear = { speed: null, speed_h: null, eta: null, eta_h: null };
+      const raw = String(e && e.message || e || '');
+      if (ctl.stop) set(t, { status: 'STOPPED', ...clear }); else if (ctl.pause) { if (t.status !== 'QUEUED') set(t, { status: 'PAUSED', ...clear }); } else set(t, { status: 'ERROR', error: friendly(raw), detail: raw.slice(-900), ...clear });
+    } finally { delete ctls[t.id]; saveTasks(); sv('tasks', tasks); pump(); }
+  }
+  if (plugin.addListener) plugin.addListener('progress', (p) => {
+    const t = tasks.find((x) => x.id === p.id); if (!t || t.status === 'PAUSED' || t.status === 'STOPPED') return; const line = p.line || '';
+    if (/\[Merger\]/.test(line)) return set(t, { status: 'MERGING', speed_h: null, eta_h: null });
+    if (/\[(ExtractAudio|EmbedThumbnail|Metadata|ThumbnailsConvertor|EmbedSubtitle|FixupM4a)\]/.test(line)) return set(t, { status: 'EMBEDDING METADATA', speed_h: null, eta_h: null });
+    if (p.percent == null || p.percent < 0) return;
+    const sz = /of\s+~?\s*([\d.]+)\s*([KMG]i?B)/i.exec(line), sp = /at\s+([\d.]+)\s*([KMG]i?B)\/s/i.exec(line);
+    const total = Math.max(t.expected_bytes || 0, sz ? toBytes(sz[1], sz[2]) : (t.total || 0));
+    const done = total ? Math.round(total * p.percent / 100) : null, speed = sp ? toBytes(sp[1], sp[2]) : null;
+    set(t, { status: 'DOWNLOADING', stage: t.mode === 'audio' ? 'Downloading Audio' : 'Downloading Media', percent: Math.round(p.percent * 10) / 10, total, total_h: total ? S.fmtBytes(total) : null, downloaded: done, downloaded_h: done != null ? S.fmtBytes(done) : null, speed, speed_h: speed ? S.fmtBytes(speed) + '/s' : null, eta: p.eta, eta_h: eta(p.eta) }, false);
+  });
+
+  /* ---------- API surface ---------- */
+  const validate = (patch) => {
+    const out = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (!(k in DEFAULTS)) throw E('Unknown setting: ' + k, 422); const d = DEFAULTS[k];
+      if (typeof d === 'boolean') { if (typeof v !== 'boolean') throw E(k + ' must be true or false', 422); }
+      else if (typeof d === 'number') { const n = Number(v); if (!Number.isFinite(n)) throw E(k + ' must be a number', 422); const [lo, hi] = LIM[k] || [0, 1e6]; if (n < lo || n > hi) throw E(`${k} must be between ${lo} and ${hi}`, 422); out[k] = Math.trunc(n); continue; }
+      else { if (typeof v !== 'string' || v.length > 500) throw E(k + ' must be text under 500 characters', 422); if (ENUM[k] && !ENUM[k].includes(v)) throw E(k + ' has an unsupported value', 422); if (k === 'output_template' && (v.includes('..') || /^[\\/]/.test(v) || v.includes(':'))) throw E('Output template must be a relative filename pattern', 422); if (k === 'proxy' && v && !/^(https?|socks[45]h?):\/\//.test(v)) throw E('Proxy must start with http://, https:// or socks5://', 422); }
+      out[k] = v;
+    }
+    return out;
+  };
+  async function config() {
+    let free = null; try { free = (await plugin.storageInfo()).free; } catch { }
+    return { version: '3.0.0', ffmpeg: true, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, download_dir: engine.downloadDir, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
+  }
+  async function info(url) {
+    url = validateUrl(url);
+    const ck = `${url}|${engine.cookies ? '1' : '0'}`;
+    const hit = infoCache.get(ck);
+    if (hit && Date.now() - hit.t < INFO_TTL) return hit.data;
+    let r;
+    try { r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, false)] }); }
+    catch (e) {
+      const raw = String(e && e.message || e || '');
+      if (!engine.cookies && /(403|sabr|sign in|bot)/i.test(raw)) {
+        try { r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] }); }
+        catch (e2) { throw E(friendly(e2 && e2.message || e2), 502); }
+      } else {
+        throw E(friendly(raw), 502);
+      }
+    }
+    let j; try { const s = String(r.json || ''); j = JSON.parse(s.slice(s.indexOf('{'))); } catch { throw E('Couldn’t read this link.', 502); }
+    if (j._version && j._version.version) engine.ytdlp = j._version.version;
+    const pl = j._type === 'playlist', first = pl ? ((j.entries || [])[0] || {}) : j, dur = j.duration || first.duration;
+    const out = { url, id: j.id, title: j.title, channel: j.uploader || j.channel || first.uploader || first.channel, duration: dur, thumbnail: j.thumbnail || first.thumbnail || (first.thumbnails && first.thumbnails.length ? first.thumbnails[first.thumbnails.length - 1].url : null), is_playlist: pl, playlist_count: pl ? (j.entries || []).length : null, video_formats: pl ? [] : matrix(j), audio_formats: audioMatrix(dur) };
+    if (infoCache.size > 32) infoCache.clear();
+    infoCache.set(ck, { t: Date.now(), data: out });
+    return out;
+  }
+  function download(b) {
+    const url = validateUrl(b.url); const key = [url, b.mode, b.height, b.codec, b.format_id, b.container, b.audio_format, b.bitrate].join('|');
+    const dup = tasks.find((t) => t.key === key && !TERMINAL.includes(t.status)); if (dup) return { task: view(dup), duplicate: true };
+    if (tasks.filter((t) => !TERMINAL.includes(t.status)).length >= 30) throw E('You can have at most 30 unfinished downloads. Wait for some to finish or remove them.', 429);
+    const t = { id: (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)).replace(/-/g, '').slice(0, 12), key, status: 'QUEUED', percent: 0, created_at: Date.now() / 1000, error: null, url, title: b.title, channel: b.channel, thumbnail: b.thumbnail, duration_h: b.duration ? eta(b.duration) : '', mode: b.mode, height: b.height ?? null, codec: b.codec || 'any', format_id: b.format_id || null, expected_bytes: b.expected_bytes || null, container: b.container || settings.container, audio_format: b.audio_format || settings.audio_format, bitrate: b.bitrate || settings.audio_bitrate, playlist: !!b.playlist };
+    tasks.push(t); saveTasks(); emit({ type: 'task', task: view(t) }); setTimeout(pump, 0); return { task: view(t), duplicate: false };
+  }
+  function action(id, a) {
+    const t = find(id);
+    if (a === 'pause') { if (t.status === 'QUEUED') return set(t, { status: 'PAUSED' }); if (!ACTIVE.includes(t.status)) throw E('Only queued or active tasks can be paused', 409); const c = ctls[id]; if (c) c.pause = true; set(t, { status: 'PAUSED', speed: null, speed_h: null, eta: null, eta_h: null }); plugin.cancel({ id }); }
+    else if (a === 'resume') { if (t.status !== 'PAUSED') throw E('Task is not paused', 409); set(t, { status: 'QUEUED' }); const c = ctls[id]; if (c) c.pause = false; pump(); }
+    else if (a === 'stop') { if (TERMINAL.includes(t.status)) throw E('Task already finished', 409); const c = ctls[id]; if (c) { c.stop = true; plugin.cancel({ id }); } else set(t, { status: 'STOPPED' }); }
+    else if (a === 'retry') { if (!['ERROR', 'STOPPED'].includes(t.status)) throw E('Only failed or stopped tasks can be retried', 409); set(t, { status: 'QUEUED', error: null, percent: 0 }); pump(); }
+  }
+  function drop(id) { const t = find(id); if (ACTIVE.includes(t.status) || ctls[id]) throw E('Stop the task before removing it', 409); tasks = tasks.filter((x) => x.id !== id); saveTasks(); emit({ type: 'removed', id }); }
+  const CLEAR = { completed: ['COMPLETED'], stopped: ['STOPPED'], failed: ['ERROR'], all: TERMINAL };
+  function clear(kind) { if (!CLEAR[kind]) throw E('kind must be completed, stopped, failed or all', 422); const gone = tasks.filter((t) => CLEAR[kind].includes(t.status) && !ctls[t.id]); tasks = tasks.filter((t) => !gone.includes(t)); saveTasks(); gone.forEach((t) => emit({ type: 'removed', id: t.id })); return { removed: gone.length }; }
+  async function library(q) {
+    const infos = history.length ? (await plugin.fileInfos({ paths: history.map((h) => h.filepath) })).infos : [];
+    let items = history.map((h, i) => { const { filepath, ...rest } = h; return { ...rest, exists: !!infos[i].exists, size: infos[i].exists ? infos[i].size : h.size }; });
+    const text = (q.get('q') || '').toLowerCase(), fmt = q.get('fmt'), mode = q.get('mode');
+    if (text) items = items.filter((i) => (i.title || '').toLowerCase().includes(text) || (i.channel || '').toLowerCase().includes(text));
+    if (fmt) items = items.filter((i) => i.format === fmt); if (mode) items = items.filter((i) => i.mode === mode);
+    const by = { date: (a, b) => b.completed_at - a.completed_at, name: (a, b) => (a.title || '').toLowerCase().localeCompare((b.title || '').toLowerCase()), size: (a, b) => (b.size || 0) - (a.size || 0) }[q.get('sort') || 'date'];
+    return { items: items.sort(by) };
+  }
+  const hist = (id) => { const h = history.find((x) => x.id === id); if (!h) throw E('File not found', 404); return h; };
+
+  N.snapshot = () => tasks.map(view);
+  N.init = async () => { const r = await plugin.init(); engine = { ...engine, downloadDir: r.downloadDir, cookies: !!r.cookies, cookiesPath: r.cookiesPath }; pump(); return r; };
+  N.save = async (id) => { const h = hist(id); try { const r = await plugin.saveToDownloads({ path: h.filepath }); S.toast.show({ type: 'success', title: 'Saved to your phone', msg: r.location || 'Downloads/StreamVault' }); } catch (e) { S.toast.show({ type: 'error', title: 'Couldn’t save the file', msg: e.message }); } };
+  N.fileUrl = (id) => cap.convertFileSrc(hist(id).filepath);
+  N.handle = async (method, full, body) => {
+    const [p, qs] = full.split('?'); const q = new URLSearchParams(qs || ''); let m;
+    if (method === 'GET' && p === '/api/config') return config();
+    if (method === 'GET' && p === '/api/settings') return { ...settings };
+    if (method === 'PUT' && p === '/api/settings') { Object.assign(settings, validate(body)); sv('settings', settings); pump(); return { ...settings }; }
+    if (method === 'POST' && p === '/api/info') return info(body.url);
+    if (method === 'POST' && p === '/api/download') return download(body);
+    if (method === 'GET' && p === '/api/queue') return { tasks: N.snapshot() };
+    if (method === 'POST' && (m = /^\/api\/task\/([\w-]+)\/(pause|resume|stop|retry)$/.exec(p))) { action(m[1], m[2]); return { ok: true }; }
+    if (method === 'DELETE' && (m = /^\/api\/task\/([\w-]+)$/.exec(p))) { drop(m[1]); return { ok: true }; }
+    if (method === 'POST' && p === '/api/queue/clear') return clear(body.kind);
+    if (method === 'GET' && p === '/api/history') return { items: history.map(({ filepath, ...r }) => r) };
+    if (method === 'DELETE' && (m = /^\/api\/history\/([\w-]+)$/.exec(p))) { history = history.filter((h) => h.id !== m[1]); sv('history', history); return { ok: true }; }
+    if (method === 'GET' && p === '/api/library') return library(q);
+    if (method === 'DELETE' && (m = /^\/api\/library\/([\w-]+)$/.exec(p))) { const h = hist(m[1]); try { await plugin.deleteFile({ path: h.filepath }); } catch { } history = history.filter((x) => x.id !== h.id); sv('history', history); return { ok: true }; }
+    if (method === 'GET' && (m = /^\/api\/file-link\/([\w-]+)$/.exec(p))) return { url: N.fileUrl(m[1]) };
+    if (method === 'GET' && p === '/api/themes') return { themes };
+    if (method === 'POST' && p === '/api/themes') {
+      if (JSON.stringify(body.vars).length > 8000 || !Object.entries(body.vars).every(([k, v]) => /^--[a-z0-9-]{1,40}$/.test(k) && ['string', 'number'].includes(typeof v) && String(v).length < 120)) throw E('Theme contains invalid variables', 422);
+      const id = body.id && /^[a-z0-9-]{1,60}$/.test(body.id) ? body.id : 'custom-' + Math.random().toString(36).slice(2, 10); themes = themes.filter((t) => t.id !== id).concat([{ id, name: String(body.name).slice(0, 60), vars: body.vars }]); sv('themes', themes); return { id };
+    }
+    if (method === 'DELETE' && (m = /^\/api\/themes\/([\w-]+)$/.exec(p))) { themes = themes.filter((t) => t.id !== m[1]); sv('themes', themes); return { ok: true }; }
+    if (method === 'POST' && p === '/api/cookies/upload') {
+      const text = body.get('file') ? await body.get('file').text() : ''; const lines = text.split(/\r?\n/).filter((l) => l.trim() && !l.startsWith('#'));
+      if (text.length > 1e6 || !lines.length || !lines.slice(0, 20).every((l) => (l.match(/\t/g) || []).length >= 6)) throw E('Not a Netscape-format cookies.txt (tab-separated, 7 columns)', 422);
+      const r = await plugin.saveCookies({ text }); engine.cookies = true; engine.cookiesPath = r.path; return { entries: lines.length };
+    }
+    if (method === 'DELETE' && p === '/api/cookies') { await plugin.deleteCookies(); engine.cookies = false; return { ok: true }; }
+    if (method === 'POST' && p === '/api/cookies/youtube-login') {
+      const r = await plugin.loginYouTube();
+      engine.cookies = !!r.cookies;
+      if (r.path) engine.cookiesPath = r.path;
+      return { cookies: engine.cookies };
+    }
+    if (method === 'POST' && p === '/api/ytdlp/update') {
+      const r = await plugin.updateYtdlp();
+      return { message: r.updated ? 'yt-dlp updated to latest nightly build.' : 'yt-dlp is already up to date.', status: r.status };
+    }
+    if (method === 'GET' && p === '/api/ytdlp/version') return { installed: engine.ytdlp, latest: null, error: 'yt-dlp is bundled and can be updated via Update yt-dlp (Nightly).' };
+    throw E('Not available in the app', 404);
+  };
+})(window.Studio);

@@ -1,0 +1,18 @@
+const { contextBridge, ipcRenderer } = require('electron');
+// Minimal, explicit API surface. The renderer has no Node access.
+contextBridge.exposeInMainWorld('studioNative', {
+  windowControl: (a) => ipcRenderer.invoke('win:control', a),
+  pickFolder: () => ipcRenderer.invoke('dialog:folder'),
+  showItem: (p) => ipcRenderer.invoke('shell:show', p),
+  openPath: (p) => ipcRenderer.invoke('shell:open', p),
+  notifyTask: (t) => ipcRenderer.invoke('notify:task', t),
+  notifyAlert: (p) => ipcRenderer.invoke('notify:alert', p),
+  notifySummary: (p) => ipcRenderer.invoke('notify:summary', p),
+  setNotifPrefs: (p) => ipcRenderer.invoke('notify:prefs', p),
+  setTaskbarProgress: (p) => ipcRenderer.invoke('taskbar:progress', p),
+  onNotificationAction: (cb) => {
+    const handler = (_, data) => cb(data);
+    ipcRenderer.on('notif:action', handler);
+    return () => ipcRenderer.removeListener('notif:action', handler);
+  },
+});

@@ -1,0 +1,31 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Node / Electron / Capacitor
+node_modules/
+npm-debug.log*
+dist/
+backend-dist/
+build-tmp/
+src/builds/android_apk/www/
+src/builds/android_apk/android/.gradle/
+src/builds/android_apk/android/app/build/
+src/builds/android_apk/android/local.properties
+src/builds/android_apk/android/capacitor-cordova-android-plugins/
+src/builds/android_apk/android/app/src/main/assets/public/
+
+# Binaries & Archives
+*.apk
+*.aab
+*.exe
+*.msi
+*.zip
+*.log
+
+# Runtime private data (auth tokens, cookies, history, queue)
+src/data/

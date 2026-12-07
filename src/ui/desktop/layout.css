@@ -1,0 +1,6 @@
+/* Windows desktop workstation: nav | workspace | queue (resizable, collapsible) */
+@media (min-width:1280px){
+  #app{grid-template-columns:var(--nav-w,236px) minmax(0,1fr) 5px var(--side-w,380px);transition:grid-template-columns var(--dur) var(--ease)}
+  body.nav-collapsed #app{--nav-w:72px}body.side-collapsed #app{--side-w:0px}body.side-collapsed #rz{display:none}
+  body.dragging #app{transition:none;user-select:none}
+}

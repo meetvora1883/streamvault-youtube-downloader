@@ -1,0 +1,7 @@
+/* Laptop: compact two-column (workspace | queue), icon navigation */
+@media (min-width:900px) and (max-width:1279.98px){
+  #app{grid-template-columns:72px minmax(0,1fr) 5px 320px}
+  #rz{display:none}.nav .lbl,.nav .brand div,.nav .badge-n{display:none}.nav a,.nav button.navi{justify-content:center;padding:0}.nav .brand{justify-content:center;padding-inline:0}
+  #main{padding:18px 20px}.preview img,.preview .ph{width:160px}.filters{grid-template-columns:1fr 1fr}
+  body.side-collapsed #app{grid-template-columns:72px minmax(0,1fr) 0 0}body.side-collapsed #side{display:none}
+}
