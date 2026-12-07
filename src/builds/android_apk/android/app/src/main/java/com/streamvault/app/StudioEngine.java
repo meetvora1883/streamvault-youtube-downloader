@@ -158,10 +158,14 @@ public class StudioEngine extends Plugin {
                     }
                     ready = true;
                 }
+                String acctEmail = getContext()
+                        .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                        .getString("selected_google_email", "");
                 JSObject r = new JSObject();
                 r.put("downloadDir", downloadDir().getAbsolutePath());
                 r.put("cookies", cookieFile().exists());
                 r.put("cookiesPath", cookieFile().getAbsolutePath());
+                r.put("accountEmail", acctEmail != null ? acctEmail : "");
                 r.put("ytdlpVersion", currentVersion(app));
                 call.resolve(r);
             } catch (Throwable e) {
@@ -336,6 +340,12 @@ public class StudioEngine extends Plugin {
     @PluginMethod
     public void deleteCookies(PluginCall call) {
         cookieFile().delete();
+        getContext().getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                .edit().remove("selected_google_email").apply();
+        try {
+            android.webkit.CookieManager.getInstance().removeAllCookies(null);
+            android.webkit.CookieManager.getInstance().flush();
+        } catch (Throwable ignored) {}
         call.resolve();
     }
 
@@ -433,9 +443,19 @@ public class StudioEngine extends Plugin {
     private void onYouTubeLoginResult(PluginCall call, ActivityResult result) {
         if (call == null) return;
         boolean saved = cookieFile().exists() && cookieFile().length() > 30;
+        String email = "";
+        if (result != null && result.getData() != null) {
+            String fromIntent = result.getData().getStringExtra(YouTubeLoginActivity.EXTRA_ACCOUNT_EMAIL);
+            if (fromIntent != null) email = fromIntent;
+        }
+        if (email.isEmpty()) {
+            email = getContext().getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                    .getString("selected_google_email", "");
+        }
         JSObject o = new JSObject();
         o.put("cookies", saved);
         o.put("path", cookieFile().getAbsolutePath());
+        o.put("accountEmail", email != null ? email : "");
         call.resolve(o);
     }
 

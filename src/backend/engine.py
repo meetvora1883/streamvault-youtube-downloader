@@ -234,8 +234,8 @@ def fetch_info(url: str, s: dict) -> dict:
             info = ydl.extract_info(url, download=False)
     except Exception as e:
         msg_l = str(e).lower()
-        if any(k in msg_l for k in ("403", "forbidden", "sabr", "po_token", "missing a url", "new_player_ytcfg")):
-            fb_yt = {"player_client": ["tv_embedded", "ios", "web_safari"], "formats": ["missing_pot"]}
+        if any(k in msg_l for k in ("403", "forbidden", "sabr", "po_token", "missing a url", "only images", "requested format", "new_player_ytcfg")):
+            fb_yt = {"player_client": ["tv", "android_vr", "web_safari", "ios"], "formats": ["missing_pot"]}
             if (s.get("po_token") or "").strip():
                 fb_yt["po_token"] = [s["po_token"].strip()]
             opts["extractor_args"] = {"youtube": fb_yt}
@@ -310,11 +310,11 @@ def run_download(url, opts):
     except Exception as e:
         if isinstance(e, DownloadStopped): raise
         msg_l = str(e).lower()
-        if any(k in msg_l for k in ("403", "forbidden", "sabr", "po_token", "requested format")):
+        if any(k in msg_l for k in ("403", "forbidden", "sabr", "po_token", "missing a url", "only images", "requested format")):
             fb_opts = dict(opts)
             ea = dict(opts.get("extractor_args") or {})
             yt_ea = dict(ea.get("youtube") or {})
-            yt_ea["player_client"] = ["tv_embedded", "ios", "web_safari"]
+            yt_ea["player_client"] = ["tv", "android_vr", "web_safari", "ios"]
             yt_ea["formats"] = ["missing_pot"]
             ea["youtube"] = yt_ea
             fb_opts["extractor_args"] = ea

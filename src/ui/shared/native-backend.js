@@ -129,21 +129,22 @@
     const poToken = (settings.po_token || '').trim();
     const poSuffix = poToken ? `;po_token=${poToken}` : '';
     if (engine.cookies) {
-      a.push('--cookies', engine.cookiesPath, '--extractor-args', `youtube:player_client=tv,web_safari,mweb;skip=translated_subs${poSuffix}`);
+      a.push('--cookies', engine.cookiesPath, '--extractor-args', `youtube:player_client=tv,web_safari,mweb;formats=missing_pot;skip=translated_subs${poSuffix}`);
     } else if (fallback) {
-      a.push('--extractor-args', `youtube:player_client=ios,web_safari,tv_embedded,mweb;formats=missing_pot${poSuffix}`);
+      a.push('--extractor-args', `youtube:player_client=ios,mweb,tv,web_safari;formats=missing_pot${poSuffix}`);
     } else {
       const wc = engine.workingClient;
-      const clientOrder = wc === 'ios' ? 'ios,tv_embedded,web_safari' : wc === 'web_safari' ? 'web_safari,tv_embedded,ios' : 'tv_embedded,web_safari,ios';
+      const clientOrder = wc === 'ios' ? 'ios,tv,android_vr,web_safari' : wc === 'web_safari' ? 'web_safari,tv,android_vr' : 'tv,android_vr,web_safari';
       const skipPart = forInfo ? ';skip=hls,translated_subs' : ';skip=translated_subs';
-      a.push('--extractor-args', `youtube:player_client=${clientOrder}${skipPart}${poSuffix}`);
+      a.push('--extractor-args', `youtube:player_client=${clientOrder};formats=missing_pot${skipPart}${poSuffix}`);
     }
     return a;
   }
   function buildArgs(t, dir, opts = {}) {
     const s = settings;
+    const hCap = t.height ? `[height<=${t.height}]` : '';
     const fmtSel = opts.fallback
-      ? (t.mode === 'audio' ? 'bestaudio[protocol^=m3u8]/bestaudio/best' : 'bestvideo[height<=1080][protocol^=m3u8]+bestaudio[protocol^=m3u8]/best[height<=1080][protocol^=m3u8]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best')
+      ? (t.mode === 'audio' ? 'bestaudio/best' : `bestvideo${hCap}+bestaudio/best${hCap}/bestvideo+bestaudio/best`)
       : selector(t);
     const a = [...netArgs(false, !!opts.fallback), '-f', fmtSel, '-o', `${dir}/${s.output_template}`, '--progress', '--newline', '--no-mtime'];
     if (opts.fallback) a.push('--concurrent-fragments', '4');
@@ -280,7 +281,7 @@
   };
   async function config() {
     let free = null; try { free = (await plugin.storageInfo()).free; } catch { }
-    return { version: '3.5.0', ffmpeg: true, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
+    return { version: '3.6.0', ffmpeg: true, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, account_email: engine.accountEmail || '', download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
   }
   async function info(url) {
     url = validateUrl(url);
@@ -304,7 +305,7 @@
           }
           catch (e2) { throw E(friendly(e2 && e2.message || e2), 502); }
         }
-      } else if (/(403|forbidden|sabr|po_token|missing a url|sign in|bot|requested format)/i.test(raw)) {
+      } else if (/(403|forbidden|sabr|po_token|missing a url|only images|sign in|bot|requested format)/i.test(raw)) {
         try {
           r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] });
           if (!engine.cookies) { engine.workingClient = 'ios'; sv('working_client', 'ios'); plugin.setWorkingClient && plugin.setWorkingClient({ client: 'ios' }).catch(() => {}); }
@@ -384,7 +385,7 @@
         if (wc && wc.client) { engine.workingClient = wc.client; sv('working_client', wc.client); }
       }
     } catch { }
-    engine = { ...engine, downloadDir: r.downloadDir, downloadSubdir: subdirInfo.subdir || 'StreamVault', downloadSubdirDisplay: subdirInfo.display || 'Downloads/StreamVault', cookies: !!r.cookies, cookiesPath: r.cookiesPath, ytdlp: r.ytdlpVersion || engine.ytdlp };
+    engine = { ...engine, downloadDir: r.downloadDir, downloadSubdir: subdirInfo.subdir || 'StreamVault', downloadSubdirDisplay: subdirInfo.display || 'Downloads/StreamVault', cookies: !!r.cookies, accountEmail: r.accountEmail || '', cookiesPath: r.cookiesPath, ytdlp: r.ytdlpVersion || engine.ytdlp };
     try {
       if (plugin.getNativeTasks) {
         const res = await plugin.getNativeTasks();
@@ -427,12 +428,13 @@
       if (text.length > 1e6 || !lines.length || !lines.slice(0, 20).every((l) => (l.match(/\t/g) || []).length >= 6)) throw E('Not a Netscape-format cookies.txt (tab-separated, 7 columns)', 422);
       const r = await plugin.saveCookies({ text }); engine.cookies = true; engine.cookiesPath = r.path; return { entries: lines.length };
     }
-    if (method === 'DELETE' && p === '/api/cookies') { await plugin.deleteCookies(); engine.cookies = false; return { ok: true }; }
+    if (method === 'DELETE' && p === '/api/cookies') { await plugin.deleteCookies(); engine.cookies = false; engine.accountEmail = ''; return { ok: true }; }
     if (method === 'POST' && p === '/api/cookies/youtube-login') {
       const r = await plugin.loginYouTube();
       engine.cookies = !!r.cookies;
+      engine.accountEmail = r.accountEmail || '';
       if (r.path) engine.cookiesPath = r.path;
-      return { cookies: engine.cookies };
+      return { cookies: engine.cookies, account_email: engine.accountEmail };
     }
     if (method === 'POST' && p === '/api/ytdlp/update') {
       const r = await plugin.updateYtdlp();

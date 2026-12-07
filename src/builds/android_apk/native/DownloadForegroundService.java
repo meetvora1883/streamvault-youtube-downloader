@@ -484,7 +484,7 @@ public class DownloadForegroundService extends Service {
                     skipThumb = true;
                     continue;
                 }
-                if (!usedFallback && !fallbackArgs.isEmpty() && msg.toLowerCase(Locale.US).matches(".*(403|forbidden|sabr|po_token|missing a url|sign in|bot|requested format|new_player_ytcfg|unboundlocalerror).*")) {
+                if (!usedFallback && !fallbackArgs.isEmpty() && msg.toLowerCase(Locale.US).matches(".*(403|forbidden|sabr|po_token|missing a url|only images|requested format|sign in|bot|new_player_ytcfg|unboundlocalerror).*")) {
                     usedFallback = true;
                     snap.stage = "Switching to HLS/TV fallback…";
                     snap.error = "";

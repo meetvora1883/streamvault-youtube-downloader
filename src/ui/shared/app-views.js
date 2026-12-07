@@ -96,11 +96,14 @@
         });
       };
       if (A.config.native) {
-        const badge = h(`<span class="badge ${A.config.cookies ? 'ok' : 'live'}">${A.config.cookies ? 'Signed In (Cookies Active)' : 'Cookieless Mode (Active — No Sign-In Needed)'}</span>`);
+        const signedLabel = A.config.account_email
+          ? `Signed In (${A.config.account_email})`
+          : 'Signed In (Cookies Active)';
+        const badge = h(`<span class="badge ${A.config.cookies ? 'ok' : 'live'}">${A.config.cookies ? esc(signedLabel) : 'Cookieless Mode (Active — No Sign-In Needed)'}</span>`);
         b.append(row('Authentication Mode', 'Public YouTube videos work automatically without signing in.', badge));
         const opt1 = h(`<div class="row wrap"><button class="btn primary" id="ytlogin">Sign in to YouTube (Auto-Save)</button><button class="btn ghost danger" id="cd" ${A.config.cookies ? '' : 'disabled'}>Sign Out / Clear</button></div>`);
-        $('#ytlogin', opt1).onclick = async () => { try { const r = await S.api.post('/api/cookies/youtube-login'); if (r.cookies) { A.config.cookies = true; say('success', 'YouTube signed in', 'Session cookies saved for downloads'); I.route(); } else say('info', 'Sign-in cancelled', 'No cookies were saved'); } catch (x) { fail(x); } };
-        $('#cd', opt1).onclick = async () => { try { await S.api.del('/api/cookies'); A.config.cookies = false; say('info', 'Cookies removed'); I.route(); } catch (x) { fail(x); } };
+        $('#ytlogin', opt1).onclick = async () => { try { const r = await S.api.post('/api/cookies/youtube-login'); if (r.cookies) { A.config.cookies = true; A.config.account_email = r.account_email || ''; say('success', 'YouTube signed in', A.config.account_email ? `Signed in as ${A.config.account_email}` : 'Session cookies saved for downloads'); I.route(); } else say('info', 'Sign-in cancelled', 'No cookies were saved'); } catch (x) { fail(x); } };
+        $('#cd', opt1).onclick = async () => { try { await S.api.del('/api/cookies'); A.config.cookies = false; A.config.account_email = ''; say('info', 'Cookies removed'); I.route(); } catch (x) { fail(x); } };
         b.append(row('Option 1 — In-App YouTube Sign-In', 'Opens an embedded browser and captures session cookies automatically.', opt1));
         const opt2 = h(`<div class="row wrap"><input type="file" accept=".txt" hidden id="cf"><button class="btn secondary" id="cb">${icon('save')}Import cookies.txt</button><button class="btn secondary" id="cp">Paste Cookie Text</button></div>`);
         $('#cb', opt2).onclick = () => $('#cf', opt2).click();
@@ -114,7 +117,7 @@
         b.append(h(`<details class="errdet" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600;font-size:13px">How to get cookies.txt (3 steps)</summary><ol class="dim" style="margin:8px 0 0 18px;font-size:12.5px;line-height:1.6"><li>Open YouTube in a browser (Chrome / Kiwi / Firefox) and sign in.</li><li>Export cookies in Netscape format using a <b>Get cookies.txt LOCALLY</b> extension (or tap <b>Sign in to YouTube</b> above).</li><li>Tap <b>Import cookies.txt</b> or <b>Paste Cookie Text</b> above.</li></ol></details>`));
         return;
       }
-      const showBrowser = A.config.admin && A.config.local; const cs = sel('cookie_browser', opt([['none', 'Don’t use a browser'], ['chrome', 'Chrome'], ['firefox', 'Firefox'], ['edge', 'Edge'], ['brave', 'Brave'], ['opera', 'Opera'], ['vivaldi', 'Vivaldi']]), 'Cookie source'); if (showBrowser) b.append(row('Cookie source', 'Reads cookies from a browser installed on this computer. Only use for content you’re allowed to access.', cs));
+      const showBrowser = A.config.admin && A.config.local; const cs = sel('cookie_browser', opt([['none', 'Don’t use a browser'], ['chrome', 'Chrome'], ['edge', 'Edge'], ['firefox', 'Firefox'], ['brave', 'Brave'], ['opera', 'Opera'], ['vivaldi', 'Vivaldi']]), 'Use Logged-In Browser Account'); if (showBrowser) b.append(row('Use Logged-In Browser Account', 'Pulls your active Google/YouTube login directly from a desktop browser without exporting files.', cs));
       const up = h(`<div class="row wrap"><input type="file" accept=".txt" hidden id="cf"><button class="btn secondary" id="cb">${icon('save')}Upload cookies.txt</button><button class="btn secondary" id="cp">Paste Cookie Text</button><button class="btn ghost danger" id="cd" ${A.config.cookies ? '' : 'disabled'}>Remove</button></div>`);
       $('#cb', up).onclick = () => $('#cf', up).click(); $('#cf', up).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); try { const r = await S.api.req('POST', '/api/cookies/upload', fd); A.config.cookies = true; say('success', 'Cookies saved', `${r.entries} entries stored privately for your session`); I.route(); } catch (x) { fail(x); } };
       $('#cp', up).onclick = openPasteModal;
@@ -284,7 +287,7 @@
       <div class="row" style="gap:14px;align-items:center">
         <span class="logo-mark" style="width:44px;height:44px;border-radius:12px;box-shadow:0 6px 20px color-mix(in srgb,var(--accent) 30%,transparent)"></span>
         <div class="grow">
-          <div class="row wrap" style="gap:8px;align-items:center"><h2 style="margin:0">StreamVault</h2><span class="badge live" id="sv-ver-pill" style="cursor:pointer" title="Tap 5 times to toggle Developer Mode">v${esc(A.config.version || '3.5.0')} · ${edition}</span></div>
+          <div class="row wrap" style="gap:8px;align-items:center"><h2 style="margin:0">StreamVault</h2><span class="badge live" id="sv-ver-pill" style="cursor:pointer" title="Tap 5 times to toggle Developer Mode">v${esc(A.config.version || '3.6.0')} · ${edition}</span></div>
           <div class="dim" style="font-size:13px">Fast, private on-device media archiver</div>
         </div>
       </div>

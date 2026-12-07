@@ -1,7 +1,9 @@
 package com.streamvault.app;
 
+import android.accounts.AccountManager;
 import android.app.Activity;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Bundle;
@@ -22,6 +24,7 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -32,12 +35,16 @@ import java.util.Map;
  */
 public class YouTubeLoginActivity extends Activity {
     public static final String EXTRA_SUCCESS = "cookies_saved";
+    public static final String EXTRA_ACCOUNT_EMAIL = "account_email";
+    private static final int REQ_PICK_ACCOUNT = 9001;
     private static final String LOGIN_URL =
             "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fm.youtube.com%2F";
 
     private WebView webView;
     private ProgressBar progressBar;
+    private TextView subtitleView;
     private TextView bottomStatusView;
+    private String selectedEmail = "";
     private final Handler watcherHandler = new Handler(Looper.getMainLooper());
     private boolean finishedSaving = false;
 
@@ -81,11 +88,11 @@ public class YouTubeLoginActivity extends Activity {
         title.setTextSize(16f);
         titleBox.addView(title);
 
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Sign in once — session cookies save automatically");
-        subtitle.setTextColor(Color.parseColor("#9AA6BA"));
-        subtitle.setTextSize(11.5f);
-        titleBox.addView(subtitle);
+        subtitleView = new TextView(this);
+        subtitleView.setText("Sign in once — session cookies save automatically");
+        subtitleView.setTextColor(Color.parseColor("#9AA6BA"));
+        subtitleView.setTextSize(11.5f);
+        titleBox.addView(subtitleView);
 
         topBar.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -145,7 +152,6 @@ public class YouTubeLoginActivity extends Activity {
             }
         });
 
-        webView.loadUrl(LOGIN_URL);
         root.addView(webView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // Prominent Bottom Status & Manual Save Bar
@@ -176,6 +182,51 @@ public class YouTubeLoginActivity extends Activity {
 
         setContentView(root);
         watcherHandler.postDelayed(cookieWatcher, 1500);
+
+        String preEmail = getIntent() != null ? getIntent().getStringExtra(EXTRA_ACCOUNT_EMAIL) : null;
+        if (preEmail != null && !preEmail.trim().isEmpty()) {
+            loadLoginForEmail(preEmail.trim());
+        } else {
+            try {
+                Intent pickIntent = AccountManager.newChooseAccountIntent(
+                        null, null, new String[]{"com.google"}, null, null, null, null);
+                startActivityForResult(pickIntent, REQ_PICK_ACCOUNT);
+            } catch (Exception e) {
+                webView.loadUrl(LOGIN_URL);
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_ACCOUNT) {
+            String acct = (resultCode == RESULT_OK && data != null)
+                    ? data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+                    : null;
+            if (acct != null && !acct.trim().isEmpty()) {
+                loadLoginForEmail(acct.trim());
+            } else {
+                webView.loadUrl(LOGIN_URL);
+            }
+        }
+    }
+
+    private void loadLoginForEmail(String email) {
+        selectedEmail = email;
+        SharedPreferences prefs = getSharedPreferences(DownloadForegroundService.PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().putString("selected_google_email", email).apply();
+        if (subtitleView != null) {
+            subtitleView.setText("Signing in as " + email);
+        }
+        try {
+            String url = "https://accounts.google.com/ServiceLogin?service=youtube&Email="
+                    + URLEncoder.encode(email, "UTF-8")
+                    + "&continue=https%3A%2F%2Fm.youtube.com%2F";
+            webView.loadUrl(url);
+        } catch (Exception e) {
+            webView.loadUrl(LOGIN_URL);
+        }
     }
 
     private boolean hasAuthenticatedYouTubeCookies() {
@@ -240,6 +291,7 @@ public class YouTubeLoginActivity extends Activity {
             }
             Intent res = new Intent();
             res.putExtra(EXTRA_SUCCESS, !merged.isEmpty());
+            res.putExtra(EXTRA_ACCOUNT_EMAIL, selectedEmail != null ? selectedEmail : "");
             setResult(RESULT_OK, res);
         } catch (Exception e) {
             setResult(RESULT_CANCELED);
