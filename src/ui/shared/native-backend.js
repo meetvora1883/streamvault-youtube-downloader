@@ -135,17 +135,20 @@
     if (k === 'webm') return `bestvideo${h}${c}[ext=webm]+bestaudio[ext=webm]/bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
     return `bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
   };
-  function netArgs(forInfo = false, fallback = false) {
+  function netArgs(forInfo = false, fallback = false, cookieless = false) {
     const tmo = forInfo ? 8 : Math.min(settings.timeout || 12, 12);
     const a = ['--socket-timeout', String(tmo), '-4'];
     if (forInfo) a.push('--retries', '1');
     if (settings.proxy) a.push('--proxy', settings.proxy);
     const poToken = (settings.po_token || '').trim();
     const poSuffix = poToken ? `;po_token=${poToken}` : '';
-    if (engine.cookies) {
-      const cli = forInfo ? 'tv_samsung,web_embedded' : 'tv_samsung,web_embedded,web';
+    if (engine.cookies && !cookieless) {
+      const cli = forInfo ? 'tv_samsung,web_embedded,mweb' : 'tv_samsung,web_embedded,mweb';
       const skip = forInfo ? ';skip=hls,translated_subs' : ';skip=translated_subs';
       a.push('--cookies', engine.cookiesPath, '--extractor-args', `youtube:player_client=${cli}${skip}${poSuffix}`);
+    } else if (cookieless) {
+      const skip = forInfo ? ';skip=hls,translated_subs' : ';skip=translated_subs';
+      a.push('--extractor-args', `youtube:player_client=android,web_embedded${skip}${poSuffix}`);
     } else if (fallback) {
       a.push('--extractor-args', `youtube:player_client=android,web_embedded,ios;skip=translated_subs${poSuffix}`);
     } else if (forInfo) {
@@ -158,10 +161,10 @@
   function buildArgs(t, dir, opts = {}) {
     const s = settings;
     const hCap = t.height ? `[height<=${t.height}]` : '';
-    const fmtSel = opts.fallback
+    const fmtSel = (opts.fallback || opts.cookieless)
       ? (t.mode === 'audio' ? 'bestaudio/best' : `bestvideo${hCap}+bestaudio/best${hCap}/bestvideo+bestaudio/best`)
       : selector(t);
-    const a = [...netArgs(false, !!opts.fallback), '-f', fmtSel, '-o', `${dir}/${s.output_template}`, '--progress', '--newline', '--no-mtime'];
+    const a = [...netArgs(false, !!opts.fallback, !!opts.cookieless), '-f', fmtSel, '-o', `${dir}/${s.output_template}`, '--progress', '--newline', '--no-mtime'];
     if (opts.fallback) a.push('--concurrent-fragments', '4');
     a.push('--buffer-size', '16K', '--continue', '--retries', '1', '--fragment-retries', '2', '--print', 'after_move:filepath', '--no-simulate');
     if (!(t.playlist && s.playlist)) a.push('--no-playlist');
@@ -202,6 +205,7 @@
           url: t.url,
           primaryArgs: buildArgs(t, engine.downloadDir, { skipThumbnail: false, fallback: false }),
           fallbackArgs: buildArgs(t, engine.downloadDir, { skipThumbnail: false, fallback: true }),
+          cookielessArgs: engine.cookies ? buildArgs(t, engine.downloadDir, { skipThumbnail: false, fallback: true, cookieless: true }) : [],
           noThumbArgs: buildArgs(t, engine.downloadDir, { skipThumbnail: true, fallback: true }),
           title: t.title || 'StreamVault Media',
           channel: t.channel || '',
@@ -330,16 +334,30 @@
             throw E(msg2, 502);
           }
         }
-      } else if (/(403|forbidden|sabr|po_token|missing a url|only images|sign in|bot|requested format)/i.test(raw)) {
+      } else if (/(innertube_context|confirm you|403|forbidden|sabr|po_token|missing a url|only images|sign in|bot|requested format)/i.test(raw)) {
         emitFetchLog('FALLBACK', 'FETCH_FALLBACK', `Retrying fallback client after ${Date.now() - t0}ms: ${extractYtdlpError(raw)}`, t0);
         try {
-          r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] });
+          const retryArgs = engine.cookies
+            ? ['--flat-playlist', '--no-warnings', '--no-playlist', '--socket-timeout', '8', '--retries', '1', '-4', '--cookies', engine.cookiesPath, '--extractor-args', 'youtube:player_client=tv_samsung,web_embedded;skip=hls,translated_subs']
+            : ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)];
+          r = await plugin.getInfo({ url, args: retryArgs });
           if (!engine.cookies) { engine.workingClient = 'ios'; sv('working_client', 'ios'); plugin.setWorkingClient && plugin.setWorkingClient({ client: 'ios' }).catch(() => {}); }
-        }
-        catch (e2) {
-          const msg2 = friendly(e2 && e2.message || e2);
-          emitFetchLog('ERROR', 'FETCH_ERROR', `${msg2} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
-          throw E(msg2, 502);
+        } catch (e2) {
+          const raw2 = String(e2 && e2.message || e2 || '');
+          if (engine.cookies && /(innertube_context|confirm you|bot|sign in)/i.test(raw2)) {
+            emitFetchLog('FALLBACK', 'COOKIE_BYPASS_FALLBACK', `Cookie auth hit INNERTUBE_CONTEXT/bot check — retrying cookieless (${Date.now() - t0}ms)`, t0);
+            try {
+              r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true, true)] });
+            } catch (e3) {
+              const msg3 = friendly(e3 && e3.message || e3);
+              emitFetchLog('ERROR', 'FETCH_ERROR', `${msg3} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
+              throw E(msg3, 502);
+            }
+          } else {
+            const msg2 = friendly(raw2);
+            emitFetchLog('ERROR', 'FETCH_ERROR', `${msg2} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
+            throw E(msg2, 502);
+          }
         }
       } else {
         const msg = friendly(raw);

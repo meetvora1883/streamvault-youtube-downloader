@@ -199,7 +199,13 @@ public class YouTubeLoginActivity extends Activity {
         if (preEmail != null && !preEmail.trim().isEmpty()) {
             loadLoginForEmail(preEmail.trim());
         } else {
-            webView.loadUrl(LOGIN_URL);
+            try {
+                Intent pickIntent = AccountManager.newChooseAccountIntent(
+                        null, null, new String[]{"com.google"}, null, null, null, null);
+                startActivityForResult(pickIntent, REQ_PICK_ACCOUNT);
+            } catch (Exception e) {
+                webView.loadUrl(LOGIN_URL);
+            }
         }
     }
 

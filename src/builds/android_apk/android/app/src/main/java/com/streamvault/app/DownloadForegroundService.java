@@ -387,6 +387,7 @@ public class DownloadForegroundService extends Service {
         String url = payload.optString("url", "");
         List<String> primaryArgs = jsonArrayToList(payload.optJSONArray("primaryArgs"));
         List<String> fallbackArgs = jsonArrayToList(payload.optJSONArray("fallbackArgs"));
+        List<String> cookielessArgs = jsonArrayToList(payload.optJSONArray("cookielessArgs"));
         List<String> noThumbArgs = jsonArrayToList(payload.optJSONArray("noThumbArgs"));
 
         TaskSnapshot snap = TaskSnapshot.fromJson(payload);
@@ -404,14 +405,17 @@ public class DownloadForegroundService extends Service {
         final long expectedBytes = payload.optLong("expected_bytes", 0L);
 
         boolean usedFallback = false;
+        boolean usedCookieless = false;
         boolean skipThumb = false;
         boolean autoUpdated = false;
         YoutubeDLResponse res = null;
         Exception lastErr = null;
 
-        for (int attempt = 0; attempt < 2; attempt++) {
+        for (int attempt = 0; attempt < 3; attempt++) {
             if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) break;
-            List<String> argsToRun = usedFallback ? fallbackArgs : (skipThumb && !noThumbArgs.isEmpty() ? noThumbArgs : primaryArgs);
+            List<String> argsToRun = usedCookieless && !cookielessArgs.isEmpty()
+                    ? cookielessArgs
+                    : (usedFallback ? fallbackArgs : (skipThumb && !noThumbArgs.isEmpty() ? noThumbArgs : primaryArgs));
             logDevEvent(ctx, id, t0, usedFallback ? "fallback" : "timing", "ENGINE_START",
                     (usedFallback ? "Fallback client" : "Primary client") + " (attempt " + (attempt + 1) + ")");
             final boolean isFbRun = usedFallback;
@@ -432,8 +436,8 @@ public class DownloadForegroundService extends Service {
                     if (!execDone[0] && idleMs > stallLimitMs) {
                         stalled[0] = true;
                         logDevEvent(ctx, id, t0, "fallback", "STALL_WATCHDOG",
-                                String.format(Locale.US, "No progress for %.1fs (%d%%, %s) — cancelling stalled process",
-                                        idleMs / 1000.0, snap.percent, fmtBytes(snap.downloaded)));
+                                String.format(Locale.US, "No progress for %.1fs (%d%%, %s, stage=%s) — cancelling stalled process",
+                                        idleMs / 1000.0, snap.percent, fmtBytes(snap.downloaded), snap.stage != null ? snap.stage : ""));
                         StudioEngine.cancelProcess(id);
                         break;
                     }
@@ -530,7 +534,15 @@ public class DownloadForegroundService extends Service {
                     skipThumb = true;
                     continue;
                 }
-                if (!usedFallback && !fallbackArgs.isEmpty() && (stalled[0] || msg.toLowerCase(Locale.US).matches(".*(403|forbidden|sabr|po_token|missing a url|only images|requested format|sign in|bot|new_player_ytcfg|unboundlocalerror).*"))) {
+                if (!usedCookieless && !cookielessArgs.isEmpty() && msg.toLowerCase(Locale.US).matches(".*(innertube_context|confirm you|bot|sign in).*")) {
+                    usedCookieless = true;
+                    usedFallback = true;
+                    snap.stage = "Switching to cookieless fallback…";
+                    snap.error = "";
+                    logDevEvent(ctx, id, t0, "fallback", "COOKIE_BYPASS_FALLBACK", "Cookie auth hit INNERTUBE_CONTEXT/bot check — retrying cookieless");
+                    continue;
+                }
+                if (!usedFallback && !fallbackArgs.isEmpty() && (stalled[0] || msg.toLowerCase(Locale.US).matches(".*(innertube_context|403|forbidden|sabr|po_token|missing a url|only images|requested format|sign in|bot|new_player_ytcfg|unboundlocalerror).*"))) {
                     usedFallback = true;
                     snap.stage = "Switching to fallback client…";
                     snap.error = "";

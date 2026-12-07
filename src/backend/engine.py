@@ -247,17 +247,25 @@ def fetch_info(url: str, s: dict) -> dict:
             info = ydl.extract_info(url, download=False)
     except Exception as e:
         msg_l = str(e).lower()
-        if any(k in msg_l for k in ("403", "forbidden", "sabr", "po_token", "missing a url", "only images", "requested format", "new_player_ytcfg")):
+        if any(k in msg_l for k in ("innertube_context", "confirm you", "403", "forbidden", "sabr", "po_token", "missing a url", "only images", "requested format", "new_player_ytcfg")):
             has_cookies = bool(s.get("cookie_browser", "none") != "none" or s.get("_cookiefile"))
-            fb_yt = {"player_client": ["tv_samsung", "web_embedded", "web"] if has_cookies else ["default", "android", "web_embedded"]}
-            if (s.get("po_token") or "").strip():
-                fb_yt["po_token"] = [s["po_token"].strip()]
+            fb_yt = {"player_client": ["tv_samsung", "web_embedded", "android"]}
             opts["extractor_args"] = {"youtube": fb_yt}
             try:
                 with yt.YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(url, download=False)
             except Exception as e2:
-                raise DownloadFailed(str(e2), opts["logger"].lines) from e2
+                if has_cookies and any(k in str(e2).lower() for k in ("innertube_context", "confirm you")):
+                    opts.pop("cookiesfrombrowser", None)
+                    opts.pop("cookiefile", None)
+                    opts["extractor_args"] = {"youtube": {"player_client": ["default", "android", "web_embedded"]}}
+                    try:
+                        with yt.YoutubeDL(opts) as ydl:
+                            info = ydl.extract_info(url, download=False)
+                    except Exception as e3:
+                        raise DownloadFailed(str(e3), opts["logger"].lines) from e3
+                else:
+                    raise DownloadFailed(str(e2), opts["logger"].lines) from e2
         else:
             raise DownloadFailed(str(e), opts["logger"].lines) from e
     is_pl = info.get("_type") == "playlist"
@@ -324,12 +332,12 @@ def run_download(url, opts):
     except Exception as e:
         if isinstance(e, DownloadStopped): raise
         msg_l = str(e).lower()
-        if any(k in msg_l for k in ("403", "forbidden", "sabr", "po_token", "missing a url", "only images", "requested format")):
+        if any(k in msg_l for k in ("innertube_context", "confirm you", "403", "forbidden", "sabr", "po_token", "missing a url", "only images", "requested format")):
             fb_opts = dict(opts)
             ea = dict(opts.get("extractor_args") or {})
             yt_ea = dict(ea.get("youtube") or {})
             has_cookies = bool(opts.get("cookiefile") or opts.get("cookiesfrombrowser"))
-            yt_ea["player_client"] = ["tv_samsung", "web_embedded", "web"] if has_cookies else ["default", "android", "web_embedded"]
+            yt_ea["player_client"] = ["tv_samsung", "web_embedded", "android"] if has_cookies else ["default", "android", "web_embedded"]
             yt_ea.pop("formats", None)
             ea["youtube"] = yt_ea
             fb_opts["extractor_args"] = ea
@@ -338,6 +346,16 @@ def run_download(url, opts):
                     return ydl.extract_info(url, download=True)
             except Exception as e2:
                 if isinstance(e2, DownloadStopped): raise
+                if has_cookies and any(k in str(e2).lower() for k in ("innertube_context", "confirm you")):
+                    fb_opts.pop("cookiefile", None)
+                    fb_opts.pop("cookiesfrombrowser", None)
+                    fb_opts["extractor_args"] = {"youtube": {"player_client": ["default", "android", "web_embedded"]}}
+                    try:
+                        with yt.YoutubeDL(fb_opts) as ydl:
+                            return ydl.extract_info(url, download=True)
+                    except Exception as e3:
+                        if isinstance(e3, DownloadStopped): raise
+                        raise DownloadFailed(str(e3), fb_opts.get("logger").lines if fb_opts.get("logger") else []) from e3
                 raise DownloadFailed(str(e2), fb_opts.get("logger").lines if fb_opts.get("logger") else []) from e2
         raise DownloadFailed(str(e), opts["logger"].lines) from e
 

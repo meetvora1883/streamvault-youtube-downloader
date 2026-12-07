@@ -189,6 +189,9 @@ public class StudioEngine extends Plugin {
                 String acctEmail = getContext()
                         .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
                         .getString("selected_google_email", "");
+                if (acctEmail != null && !acctEmail.isEmpty()) {
+                    syncYouTubeSessionBackground(getContext());
+                }
                 JSObject r = new JSObject();
                 r.put("downloadDir", downloadDir().getAbsolutePath());
                 r.put("cookies", cookieFile().exists());
@@ -467,10 +470,64 @@ public class StudioEngine extends Plugin {
         }
     }
 
+    private static final ExecutorService BG_COOKIE_POOL = Executors.newSingleThreadExecutor();
+
+    /**
+     * Flushes WebView CookieManager off the UI thread and writes a 7-column Netscape cookies.txt
+     * across YouTube/Google domains, logging BG_COOKIE_SYNC to Developer Logs.
+     */
+    public static void syncYouTubeSessionBackground(android.content.Context ctx) {
+        if (ctx == null) return;
+        final android.content.Context appCtx = ctx.getApplicationContext();
+        BG_COOKIE_POOL.execute(() -> {
+            long t0 = android.os.SystemClock.elapsedRealtime();
+            try {
+                android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+                cm.flush();
+                java.util.Map<String, String> merged = new java.util.LinkedHashMap<>();
+                String[] urls = new String[]{
+                        "https://www.youtube.com",
+                        "https://m.youtube.com",
+                        "https://youtube.com",
+                        "https://accounts.google.com",
+                        "https://www.google.com"
+                };
+                for (String u : urls) {
+                    String raw = cm.getCookie(u);
+                    if (raw == null || raw.isEmpty()) continue;
+                    for (String pair : raw.split(";")) {
+                        int eq = pair.indexOf('=');
+                        if (eq <= 0) continue;
+                        String k = pair.substring(0, eq).trim();
+                        String v = pair.substring(eq + 1).trim();
+                        if (!k.isEmpty()) merged.put(k, v);
+                    }
+                }
+                if (merged.isEmpty()) return;
+                StringBuilder netscape = new StringBuilder("# Netscape HTTP Cookie File\n");
+                long exp = (System.currentTimeMillis() / 1000L) + 31536000L;
+                for (java.util.Map.Entry<String, String> e : merged.entrySet()) {
+                    netscape.append(".youtube.com\tTRUE\t/\tTRUE\t").append(exp).append("\t")
+                            .append(e.getKey()).append("\t").append(e.getValue()).append("\n");
+                    netscape.append("www.youtube.com\tFALSE\t/\tTRUE\t").append(exp).append("\t")
+                            .append(e.getKey()).append("\t").append(e.getValue()).append("\n");
+                }
+                File out = new File(appCtx.getFilesDir(), "cookies.txt");
+                try (FileOutputStream fos = new FileOutputStream(out)) {
+                    fos.write(netscape.toString().getBytes(StandardCharsets.UTF_8));
+                }
+                DownloadForegroundService.logDevEvent(appCtx, "auth", t0, "timing", "BG_COOKIE_SYNC",
+                        "Synced " + merged.size() + " YouTube/Google cookies in "
+                                + (android.os.SystemClock.elapsedRealtime() - t0) + "ms");
+            } catch (Throwable ignored) {}
+        });
+    }
+
     @ActivityCallback
     private void onYouTubeLoginResult(PluginCall call, ActivityResult result) {
         if (call == null) return;
         boolean saved = cookieFile().exists() && cookieFile().length() > 30;
+        if (saved) syncYouTubeSessionBackground(getContext());
         String email = "";
         if (result != null && result.getData() != null) {
             String fromIntent = result.getData().getStringExtra(YouTubeLoginActivity.EXTRA_ACCOUNT_EMAIL);
