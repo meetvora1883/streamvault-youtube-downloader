@@ -15,7 +15,7 @@ if (!app.isDefaultProtocolClient('streamvault')) {
 
 // The desktop app talks to its own private engine on this computer only (127.0.0.1). Nothing to configure.
 let PORT = 48721, URL = '';
-let win, tray, backend, quitting = false, healthTimer, failures = 0;
+let win, splash, tray, backend, quitting = false, healthTimer, failures = 0;
 const notifier = new WindowsNotifier();
 const taskPaths = new Map();
 let taskbarEnabled = true;
@@ -98,6 +98,32 @@ function handleProtocolArgs(argv) {
   } catch {}
 }
 
+function createSplashWindow() {
+  splash = new BrowserWindow({
+    width: 420, height: 260, frame: false, resizable: false, transparent: false,
+    backgroundColor: '#070A10', show: true, center: true,
+    icon: path.join(__dirname, 'icon.ico'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
+  });
+  const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+    html,body{margin:0;height:100%;background:#070A10;color:#E8EDF5;font-family:system-ui,-apple-system,Segoe UI,sans-serif;display:flex;align-items:center;justify-content:center;user-select:none}
+    .box{text-align:center;padding:24px}
+    .logo{width:56px;height:56px;margin:0 auto 14px;border-radius:14px;box-shadow:0 8px 28px rgba(61,217,235,.25)}
+    h1{margin:0 0 6px;font-size:20px;font-weight:700;letter-spacing:-.02em}
+    p{margin:0 0 18px;font-size:12.5px;color:#9AA6BA}
+    .bar{width:180px;height:3px;background:#161F30;border-radius:99px;overflow:hidden;margin:0 auto}
+    .bar i{display:block;width:45%;height:100%;background:linear-gradient(90deg,#3DD9EB,#8B7CFF);border-radius:99px;animation:m 1.1s ease-in-out infinite}
+    @keyframes m{0%{transform:translateX(-110%)}100%{transform:translateX(260%)}}
+  </style></head><body><div class="box">
+    <svg class="logo" viewBox="0 0 256 256"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3DD9EB"/><stop offset="1" stop-color="#8B7CFF"/></linearGradient></defs><rect width="256" height="256" rx="58" fill="#070A10"/><rect x="28" y="28" width="200" height="200" rx="44" fill="url(#g)"/><path d="M104 82l76 46-76 46z" fill="#04121A"/></svg>
+    <h1>StreamVault</h1>
+    <p id="st">Starting local engine…</p>
+    <div class="bar"><i></i></div>
+  </div><script>window.studioNative&&window.studioNative.onSplashStatus&&window.studioNative.onSplashStatus(function(t){var el=document.getElementById('st');if(el&&t)el.textContent=t;});</script></body></html>`;
+  splash.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+  splash.on('closed', () => { splash = null; });
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 900, minHeight: 600,
@@ -105,7 +131,11 @@ function createWindow() {
     icon: path.join(__dirname, 'icon.ico'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    win.show();
+    if (splash && !splash.isDestroyed()) splash.destroy();
+    splash = null;
+  });
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith(`http://127.0.0.1:${PORT}/`)) { e.preventDefault(); } });
   win.on('close', (e) => { if (!quitting) { e.preventDefault(); win.hide(); } });
@@ -177,16 +207,20 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
   app.whenReady().then(async () => {
+    createSplashWindow();
+    createTray();
     PORT = await freePort(PORT);
     URL = `http://127.0.0.1:${PORT}/ui/index.html`;
+    if (splash && !splash.isDestroyed()) splash.webContents.send('splash:status', 'Starting local engine…');
     startBackend();
+    if (splash && !splash.isDestroyed()) splash.webContents.send('splash:status', 'Connecting studio…');
     if (!(await waitReady())) {
+      if (splash && !splash.isDestroyed()) splash.destroy();
       dialog.showErrorBox('StreamVault engine did not start', 'The local download engine failed to start. Run 1_setup_windows.bat and try again.');
       app.quit();
       return;
     }
     createWindow();
-    createTray();
     monitor();
     handleProtocolArgs(process.argv);
   });

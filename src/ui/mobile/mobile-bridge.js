@@ -15,6 +15,8 @@
     privacyMode: false,
     wifiOnly: false,
     autoFetch: true,
+    notifEnabled: true,
+    notifStyle: 'rich',
     defaultQuality: 'max',
     mutedTasks: {},
   };
@@ -26,6 +28,8 @@
       SVNotif.setPreferences({
         privacyMode: !!prefs.privacyMode,
         wifiOnly: !!prefs.wifiOnly,
+        notifEnabled: prefs.notifEnabled !== false,
+        notifStyle: prefs.notifStyle || 'rich',
       }).catch(() => {});
     }
   };

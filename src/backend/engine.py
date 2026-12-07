@@ -215,8 +215,21 @@ def audio_matrix(duration):
     return [{"bitrate": b, "label": f"{b} kbps — {name}", "size": audio_size_estimate(duration, b), "estimated": True} for b, name in AUDIO_PRESETS]
 
 
+_YT_ID_RE = re.compile(r"(?:v=|youtu\.be/|shorts/|live/)([A-Za-z0-9_-]{11})")
+
+
+def _normalize_cache_url(url: str) -> str:
+    u = (url or "").strip()
+    if "youtube.com" in u.lower() or "youtu.be" in u.lower():
+        if "list=" not in u:
+            m = _YT_ID_RE.search(u)
+            if m:
+                return f"yt:{m.group(1)}"
+    return u
+
+
 def fetch_info(url: str, s: dict) -> dict:
-    ck = (url, bool(s.get("playlist")), s.get("cookie_browser", "none"), s.get("_cookiefile") or "")
+    ck = (_normalize_cache_url(url), bool(s.get("playlist")), s.get("cookie_browser", "none"), s.get("_cookiefile") or "")
     now = time.monotonic()
     with _CACHE_LOCK:
         hit = _INFO_CACHE.get(ck)
@@ -227,7 +240,7 @@ def fetch_info(url: str, s: dict) -> dict:
     if (s.get("po_token") or "").strip():
         yt_args["po_token"] = [s["po_token"].strip()]
     opts = {**base_opts(s), "skip_download": True, "extract_flat": "in_playlist" if s["playlist"] else False,
-            "socket_timeout": min(int(s.get("timeout", 30)), 10), "retries": min(int(s.get("retries", 3)), 2),
+            "socket_timeout": min(int(s.get("timeout", 30)), 10), "retries": min(int(s.get("retries", 3)), 1),
             "extractor_args": {"youtube": yt_args}}
     try:
         with yt.YoutubeDL(opts) as ydl:

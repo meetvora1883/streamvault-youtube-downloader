@@ -15,4 +15,9 @@ contextBridge.exposeInMainWorld('studioNative', {
     ipcRenderer.on('notif:action', handler);
     return () => ipcRenderer.removeListener('notif:action', handler);
   },
+  onSplashStatus: (cb) => {
+    const handler = (_, text) => cb(text);
+    ipcRenderer.on('splash:status', handler);
+    return () => ipcRenderer.removeListener('splash:status', handler);
+  },
 });

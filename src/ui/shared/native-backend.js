@@ -7,7 +7,7 @@
   const N = S.native = { active: !!(plugin && (!cap.isNativePlatform || cap.isNativePlatform())) };
   if (!N.active) return;
   const E = (m, status = 400) => Object.assign(new Error(m), { status });
-  const DEFAULTS = { download_dir: 'auto', max_concurrent: 2, container: 'mp4', video_codec: 'any', audio_format: 'mp3', audio_bitrate: '320', output_template: '%(title)s [%(id)s].%(ext)s', playlist: false, subtitles: false, subtitle_langs: 'en', embed_metadata: true, embed_thumbnail: true, retries: 3, retry_delay: 5, timeout: 12, proxy: '', po_token: '', cookie_browser: 'none', language: 'en', theme: 'obsidian', auto_update_check: false, sidebar_collapsed: false };
+  const DEFAULTS = { download_dir: 'auto', max_concurrent: 1, container: 'mp4', video_codec: 'any', audio_format: 'mp3', audio_bitrate: '320', output_template: '%(title)s [%(id)s].%(ext)s', playlist: false, subtitles: false, subtitle_langs: 'en', embed_metadata: true, embed_thumbnail: true, retries: 3, retry_delay: 5, timeout: 12, proxy: '', po_token: '', cookie_browser: 'none', language: 'en', theme: 'obsidian', auto_update_check: false, sidebar_collapsed: false };
   const LIM = { max_concurrent: [1, 8], retries: [0, 20], retry_delay: [0, 300], timeout: [5, 300] };
   const ENUM = { container: ['mp4', 'mkv', 'webm'], video_codec: ['any', 'avc1', 'vp9', 'av01'], audio_format: ['mp3', 'm4a', 'original'], audio_bitrate: ['320', '256', '192', '128'], language: ['en', 'es', 'fr', 'de', 'pt', 'hi', 'ja'], cookie_browser: ['none'] };
   const ACTIVE = ['FETCHING INFO', 'DOWNLOADING', 'MERGING', 'EMBEDDING METADATA'], TERMINAL = ['COMPLETED', 'STOPPED', 'ERROR'];
@@ -16,7 +16,15 @@
   let engine = { downloadDir: '', downloadSubdir: 'StreamVault', downloadSubdirDisplay: 'Downloads/StreamVault', ytdlp: 'bundled', cookies: false, workingClient: ld('working_client', '') }; const ctls = {}; let lastEmit = {};
   tasks.forEach((t) => { if (ACTIVE.includes(t.status)) t.status = 'QUEUED'; });
   const saveTasks = S.debounce(() => sv('tasks', tasks), 300);
-  const emit = (m) => S.ws._emit && S.ws._emit(m);
+  let fetchLogs = ld('fetch_logs', []);
+  function emitFetchLog(category, stage, detail, t0) {
+    const elapsedSec = t0 ? `+${((Date.now() - t0) / 1000).toFixed(2)}s` : '+0.00s';
+    const entry = { ts: Date.now(), elapsed: elapsedSec, taskId: 'fetch', category, stage, detail };
+    fetchLogs.push(entry);
+    if (fetchLogs.length > 150) fetchLogs = fetchLogs.slice(-150);
+    sv('fetch_logs', fetchLogs);
+    document.dispatchEvent(new CustomEvent('sv-devlog', { detail: entry }));
+  }
 
   /* ---------- helpers ported from the server engine ---------- */
   const validateUrl = (u) => { u = (u || '').trim(); if (!/^https?:\/\/[^\s]{3,2040}$/.test(u)) throw E('Enter a full http(s) link', 422); return u; };
@@ -151,7 +159,7 @@
     const container = t.container || s.container;
     const audioFmt = t.audio_format || s.audio_format;
     if (t.mode === 'audio') { a.push('-x', '--audio-format', audioFmt === 'original' ? 'best' : audioFmt, '--audio-quality', audioFmt === 'original' ? '0' : `${t.bitrate || s.audio_bitrate}K`); }
-    else a.push('--merge-output-format', container);
+    else { a.push('--merge-output-format', container, '--postprocessor-args', 'Merger+ffmpeg:-c copy'); }
     if (s.subtitles) { a.push('--write-subs', '--write-auto-subs', '--sub-langs', s.subtitle_langs || 'en'); if (t.mode === 'video' && ['mp4', 'mkv'].includes(container)) a.push('--embed-subs'); }
     // On Android, youtubedl-android does not bundle mutagen/AtomicParsley, which MP4/M4A thumbnail embedding requires.
     const thumbSupportedOnAndroid = (t.mode === 'video' && container === 'mkv') || (t.mode === 'audio' && audioFmt === 'mp3');
@@ -283,14 +291,20 @@
   }
   async function info(url) {
     url = validateUrl(url);
+    const t0 = Date.now();
     const ck = `${url}|${engine.cookies ? '1' : '0'}|${settings.po_token || ''}`;
+    emitFetchLog('TIMING', 'FETCH_START', `${url} (cookies=${!!engine.cookies}, client=${engine.workingClient || 'default'}, timeout=${Math.min(settings.timeout || 12, 10)}s)`, t0);
     const hit = infoCache.get(ck);
-    if (hit && Date.now() - hit.t < INFO_TTL) return hit.data;
+    if (hit && Date.now() - hit.t < INFO_TTL) {
+      emitFetchLog('TIMING', 'FETCH_CACHE_HIT', `Returned cached formats in ${Date.now() - t0}ms`, t0);
+      return hit.data;
+    }
     let r;
     try { r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, false)] }); }
     catch (e) {
       const raw = String(e && e.message || e || '');
       if (/(new_player_ytcfg|unboundlocalerror)/i.test(raw)) {
+        emitFetchLog('FALLBACK', 'FETCH_FALLBACK', `Primary parser error (${Date.now() - t0}ms): ${extractYtdlpError(raw)}`, t0);
         S.toast && S.toast.show({ type: 'info', title: 'Updating engine', msg: 'Updating yt-dlp to fix YouTube extraction…' });
         try {
           const upd = await (plugin.updateEngine ? plugin.updateEngine() : plugin.updateYtdlp());
@@ -301,24 +315,37 @@
             r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] });
             if (!engine.cookies) { engine.workingClient = 'ios'; sv('working_client', 'ios'); plugin.setWorkingClient && plugin.setWorkingClient({ client: 'ios' }).catch(() => {}); }
           }
-          catch (e2) { throw E(friendly(e2 && e2.message || e2), 502); }
+          catch (e2) {
+            const msg2 = friendly(e2 && e2.message || e2);
+            emitFetchLog('ERROR', 'FETCH_ERROR', `${msg2} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
+            throw E(msg2, 502);
+          }
         }
       } else if (/(403|forbidden|sabr|po_token|missing a url|only images|sign in|bot|requested format)/i.test(raw)) {
+        emitFetchLog('FALLBACK', 'FETCH_FALLBACK', `Retrying fallback client after ${Date.now() - t0}ms: ${extractYtdlpError(raw)}`, t0);
         try {
           r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] });
           if (!engine.cookies) { engine.workingClient = 'ios'; sv('working_client', 'ios'); plugin.setWorkingClient && plugin.setWorkingClient({ client: 'ios' }).catch(() => {}); }
         }
-        catch (e2) { throw E(friendly(e2 && e2.message || e2), 502); }
+        catch (e2) {
+          const msg2 = friendly(e2 && e2.message || e2);
+          emitFetchLog('ERROR', 'FETCH_ERROR', `${msg2} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
+          throw E(msg2, 502);
+        }
       } else {
-        throw E(friendly(raw), 502);
+        const msg = friendly(raw);
+        emitFetchLog('ERROR', 'FETCH_ERROR', `${msg} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
+        throw E(msg, 502);
       }
     }
-    let j; try { const s = String(r.json || ''); j = JSON.parse(s.slice(s.indexOf('{'))); } catch { throw E('Couldn’t read this link.', 502); }
+    let j; try { const s = String(r.json || ''); j = JSON.parse(s.slice(s.indexOf('{'))); } catch { emitFetchLog('ERROR', 'FETCH_ERROR', `Invalid JSON response (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0); throw E('Couldn’t read this link.', 502); }
     if (j._version && j._version.version) engine.ytdlp = j._version.version;
     const pl = j._type === 'playlist', first = pl ? ((j.entries || [])[0] || {}) : j, dur = j.duration || first.duration;
-    const out = { url, id: j.id, title: j.title, channel: j.uploader || j.channel || first.uploader || first.channel, duration: dur, thumbnail: j.thumbnail || first.thumbnail || (first.thumbnails && first.thumbnails.length ? first.thumbnails[first.thumbnails.length - 1].url : null), is_playlist: pl, playlist_count: pl ? (j.entries || []).length : null, video_formats: pl ? [] : matrix(j), audio_formats: audioMatrix(dur) };
+    const vFmts = pl ? [] : matrix(j), aFmts = audioMatrix(dur);
+    const out = { url, id: j.id, title: j.title, channel: j.uploader || j.channel || first.uploader || first.channel, duration: dur, thumbnail: j.thumbnail || first.thumbnail || (first.thumbnails && first.thumbnails.length ? first.thumbnails[first.thumbnails.length - 1].url : null), is_playlist: pl, playlist_count: pl ? (j.entries || []).length : null, video_formats: vFmts, audio_formats: aFmts };
     if (infoCache.size > 32) infoCache.clear();
     infoCache.set(ck, { t: Date.now(), data: out });
+    emitFetchLog('TIMING', 'FETCH_COMPLETE', `Done in ${((Date.now() - t0) / 1000).toFixed(2)}s (${vFmts.length} video, ${aFmts.length} audio formats)`, t0);
     return out;
   }
   function download(b) {
@@ -453,8 +480,16 @@
       if (text.length > 1e6 || !lines.length || !lines.slice(0, 20).every((l) => (l.match(/\t/g) || []).length >= 6)) throw E('Not a Netscape-format cookies.txt (tab-separated, 7 columns)', 422);
       const r = await plugin.saveCookies({ text }); engine.cookies = true; engine.cookiesPath = r.path; return { entries: lines.length };
     }
-    if (method === 'GET' && p === '/api/devlogs') return plugin.getDevLogs ? plugin.getDevLogs() : { logs: [] };
-    if (method === 'DELETE' && p === '/api/devlogs') { if (plugin.clearDevLogs) await plugin.clearDevLogs(); return { ok: true }; }
+    if (method === 'GET' && p === '/api/devlogs') {
+      const nat = plugin.getDevLogs ? await plugin.getDevLogs() : { logs: [] };
+      const combined = [...(nat.logs || []), ...fetchLogs].sort((a, b) => (a.ts || 0) - (b.ts || 0));
+      return { logs: combined };
+    }
+    if (method === 'DELETE' && p === '/api/devlogs') {
+      fetchLogs = []; sv('fetch_logs', []);
+      if (plugin.clearDevLogs) await plugin.clearDevLogs();
+      return { ok: true };
+    }
     if (method === 'POST' && p === '/api/devlogs/save') return plugin.saveDevLogsToDownloads ? plugin.saveDevLogsToDownloads() : { location: 'Downloads/StreamVault' };
     if (method === 'GET' && p === '/api/ytdlp/version') return { installed: engine.ytdlp, latest: null, error: 'yt-dlp is bundled and can be updated via Update yt-dlp (Nightly).' };
     throw E('Not available in the app', 404);

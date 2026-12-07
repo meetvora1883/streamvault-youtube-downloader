@@ -18,7 +18,7 @@
   async function changeDir() { const p = await chooseFolder(); if (!p) return; try { await patchSettings({ download_dir: p }); A.config = await S.api.get('/api/config'); I.route(); } catch { } }
 
   /* ----- settings ----- */
-  const SECS = (admin) => ['General', 'Appearance', ...(S.env.electron ? ['Notifications'] : []), 'Download', 'Audio', 'Video', ...(admin ? ['Queue', 'Network'] : []), A.config.native ? 'YouTube & Cookies' : 'Browser integration', 'Storage', ...(admin ? ['Advanced'] : []), ...(S.store.get('sv_dev_mode', false) ? ['Developer Logs'] : []), 'About'];
+  const SECS = (admin) => ['General', 'Appearance', ...((S.env.electron || A.config.native) ? ['Notifications'] : []), 'Download', 'Audio', 'Video', ...(admin ? ['Queue', 'Network'] : []), A.config.native ? 'YouTube & Cookies' : 'Browser integration', 'Storage', ...(admin ? ['Advanced'] : []), ...(S.store.get('sv_dev_mode', false) ? ['Developer Logs'] : []), 'About'];
   function row(label, desc, control) { const r = h(`<div class="set-row"><div><div>${esc(label)}</div>${desc ? `<div class="d">${esc(desc)}</div>` : ''}</div><div class="ctl"></div></div>`); $('.ctl', r).append(control); return r; }
   const sel = (key, options, label) => { const d = document.createElement('div'); dd(d, { options, value: String(A.settings[key]), ariaLabel: label, onChange: (v) => patchSettings({ [key]: typeof A.settings[key] === 'number' ? +v : v }) }); return d; };
   const tog = (key) => { const t = h(toggleHTML('t' + key, A.settings[key])); const f = () => { const on = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', on); patchSettings({ [key]: on }).catch(() => t.setAttribute('aria-checked', !on)); }; t.onclick = f; t.onkeydown = (e) => (e.key === ' ' || e.key === 'Enter') && (e.preventDefault(), f()); return t; };
@@ -74,6 +74,52 @@
     },
     Appearance: (b) => { const d = document.createElement('div'); const o = () => [...S.themes.BUILTIN.map((t) => ({ value: t.id, label: t.name, group: 'Built-in' })), ...S.themes.custom.map((t) => ({ value: t.id, label: t.name, group: 'Custom' }))]; dd(d, { options: o(), value: S.themes.current, searchable: true, ariaLabel: 'Theme', onChange: (v) => { S.themes.apply(v); patchSettings({ theme: v }, true).catch(() => { }); } }); const bt = h(`<a class="btn secondary" href="#themes">${icon('theme')}Open Theme Studio</a>`); b.append(row('Theme', 'Applies instantly and is remembered.', d), row('Create or edit themes', 'Colors, radius, glass, blur, shadows, motion, fonts.', bt)); },
     Notifications: (b) => {
+      if (A.config.native) {
+        const mp = (S.mobile && S.mobile.prefs) || { notifEnabled: true, notifStyle: 'rich', privacyMode: false, wifiOnly: false };
+        const mobTog = (id, key, val) => {
+          const t = h(toggleHTML(id, val));
+          const f = () => {
+            const on = t.getAttribute('aria-checked') !== 'true';
+            t.setAttribute('aria-checked', on);
+            if (S.mobile && S.mobile.savePrefs) S.mobile.savePrefs({ [key]: on });
+            else S.store.set('sv_' + key, on);
+          };
+          t.onclick = f;
+          t.onkeydown = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); f(); } };
+          return t;
+        };
+        const styleSel = (() => {
+          const d = document.createElement('div');
+          dd(d, {
+            options: opt([
+              ['rich', 'Rich Artwork & Telemetry', 'Blurred backdrop, thumbnail, quality badge, speed/ETA & duration'],
+              ['compact', 'Compact Clean Card', 'Crisp thumbnail, progress bar & action buttons'],
+              ['minimal', 'Minimal Text & Progress', 'Lightweight status text & progress bar only']
+            ]),
+            value: mp.notifStyle || 'rich',
+            ariaLabel: 'Notification View Style',
+            onChange: (v) => {
+              if (S.mobile && S.mobile.savePrefs) S.mobile.savePrefs({ notifStyle: v });
+              say('success', 'Notifications', `Notification style set to ${v}`);
+            }
+          });
+          return d;
+        })();
+        const batBtn = h('<button type="button" class="btn secondary">Battery Settings</button>');
+        batBtn.onclick = () => {
+          const SVNotif = window.Capacitor?.Plugins?.StreamVaultNotification;
+          if (SVNotif && SVNotif.openBatterySettings) SVNotif.openBatterySettings().catch(() => {});
+          else say('info', 'Battery Optimization', 'Allow StreamVault to run in the background in Android Settings.');
+        };
+        b.append(
+          row('Download Notifications', 'Show active, completed, and error download notification cards.', mobTog('mn_en', 'notifEnabled', mp.notifEnabled !== false)),
+          row('Notification View Style', 'Choose how StreamVault notification cards appear in your shade.', styleSel),
+          row('Notification Privacy Mode', 'Hide video titles and thumbnails on the lock screen.', mobTog('mn_priv', 'privacyMode', !!mp.privacyMode)),
+          row('Wi-Fi Only Downloads', 'Auto-pause active downloads when switching to cellular data.', mobTog('mn_wifi', 'wifiOnly', !!mp.wifiOnly)),
+          row('Battery Optimization', 'Prevent Android from killing background downloads.', batBtn)
+        );
+        return;
+      }
       const np = { enabled: true, soundOnComplete: true, privacyMode: false, taskbarProgress: true, ...S.store.get('win_notif_prefs', {}) };
       const winTog = (k) => {
         const t = h(toggleHTML('wn_' + k, np[k]));

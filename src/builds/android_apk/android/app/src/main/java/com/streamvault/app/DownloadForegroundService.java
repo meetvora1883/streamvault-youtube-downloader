@@ -401,22 +401,31 @@ public class DownloadForegroundService extends Service {
         YoutubeDLResponse res = null;
         Exception lastErr = null;
 
-        for (int attempt = 0; attempt < 4; attempt++) {
+        for (int attempt = 0; attempt < 2; attempt++) {
             if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) break;
             List<String> argsToRun = usedFallback ? fallbackArgs : (skipThumb && !noThumbArgs.isEmpty() ? noThumbArgs : primaryArgs);
             logDevEvent(ctx, id, t0, usedFallback ? "fallback" : "timing", "ENGINE_START",
                     (usedFallback ? "Fallback client" : "Primary client") + " (attempt " + (attempt + 1) + ")");
+            final boolean isFbRun = usedFallback;
+            final long stallLimitMs = isFbRun ? 20000L : 25000L;
             final boolean[] stalled = {false};
             final boolean[] execDone = {false};
+            final boolean[] isMuxing = {false};
             final long[] lastBytesTime = {SystemClock.elapsedRealtime()};
             final long[] lastBytesVal = {0L};
             Thread watchdog = new Thread(() -> {
                 while (!execDone[0] && !PAUSED_IDS.contains(id) && !CANCELLED_IDS.contains(id)) {
                     try { Thread.sleep(2000L); } catch (InterruptedException ie) { break; }
-                    if (!execDone[0] && "DOWNLOADING".equals(snap.status)
-                            && (SystemClock.elapsedRealtime() - lastBytesTime[0]) > 12000L) {
+                    if (PAUSED_IDS.contains(id) || isMuxing[0] || snap.percent >= 98 || !"DOWNLOADING".equals(snap.status)) {
+                        lastBytesTime[0] = SystemClock.elapsedRealtime();
+                        continue;
+                    }
+                    long idleMs = SystemClock.elapsedRealtime() - lastBytesTime[0];
+                    if (!execDone[0] && idleMs > stallLimitMs) {
                         stalled[0] = true;
-                        logDevEvent(ctx, id, t0, "fallback", "STALL_WATCHDOG", "No progress for >12s — cancelling stalled process");
+                        logDevEvent(ctx, id, t0, "fallback", "STALL_WATCHDOG",
+                                String.format(Locale.US, "No progress for %.1fs (%d%%, %s) — cancelling stalled process",
+                                        idleMs / 1000.0, snap.percent, fmtBytes(snap.downloaded)));
                         StudioEngine.cancelProcess(id);
                         break;
                     }
@@ -436,7 +445,9 @@ public class DownloadForegroundService extends Service {
                 res = YoutubeDL.getInstance().execute(req, id, (progress, eta, line) -> {
                     if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) return kotlin.Unit.INSTANCE;
                     String l = line != null ? line : "";
-                    if (l.contains("[Merger]")) {
+                    if (l.contains("[Merger]") || l.contains("Merging")) {
+                        isMuxing[0] = true;
+                        lastBytesTime[0] = SystemClock.elapsedRealtime();
                         snap.status = "MERGING";
                         snap.speed = 0;
                         logDevEvent(ctx, id, t0, "timing", "FFMPEG_MERGE", "Merging streams & metadata");
@@ -444,7 +455,9 @@ public class DownloadForegroundService extends Service {
                         StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
                         return kotlin.Unit.INSTANCE;
                     }
-                    if (l.contains("[ExtractAudio]") || l.contains("[EmbedThumbnail]") || l.contains("[Metadata]")) {
+                    if (l.contains("[ExtractAudio]") || l.contains("[EmbedThumbnail]") || l.contains("[Metadata]") || l.contains("[FixupM4a]")) {
+                        isMuxing[0] = true;
+                        lastBytesTime[0] = SystemClock.elapsedRealtime();
                         snap.status = "EMBEDDING METADATA";
                         snap.speed = 0;
                         updateTask(ctx, snap.toJson());
@@ -478,8 +491,8 @@ public class DownloadForegroundService extends Service {
                     snap.stage = isFbAttempt ? "Downloading (Fallback Client)" : (payload.optBoolean("isAudio", false) ? "Downloading Audio" : "Downloading Media");
                     snap.error = "";
                     snap.percent = pct;
-                    if (done > lastBytesVal[0]) {
-                        lastBytesVal[0] = done;
+                    if (done > lastBytesVal[0] || (rawPct >= 0 && (done > 0 || spd > 0))) {
+                        if (done > lastBytesVal[0]) lastBytesVal[0] = done;
                         lastBytesTime[0] = SystemClock.elapsedRealtime();
                     }
                     snap.downloaded = done;
@@ -728,6 +741,9 @@ public class DownloadForegroundService extends Service {
     private Notification buildTaskNotification(TaskSnapshot t) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         boolean privacyMode = prefs.getBoolean("privacyMode", false);
+        String notifStyle = prefs.getString("notifStyle", "rich");
+        boolean isRich = "rich".equals(notifStyle);
+        boolean isMinimal = "minimal".equals(notifStyle);
 
         String channel = "COMPLETED".equals(t.status) && !t.muted
                 ? CHANNEL_COMPLETED
@@ -736,7 +752,7 @@ public class DownloadForegroundService extends Service {
         Bitmap raw = ThumbnailProcessor.loadRawThumbnail(this, t.id, t.thumbnailUrl);
         Bitmap thumb = ThumbnailProcessor.buildNotificationThumbnail(raw, 220, 140, null, t.percent, t.status);
         Bitmap thumbSmall = ThumbnailProcessor.buildNotificationThumbnail(raw, 96, 72, null, t.percent, t.status);
-        Bitmap blurredBg = ThumbnailProcessor.buildBlurredBackground(raw, 640, 220);
+        Bitmap blurredBg = isRich ? ThumbnailProcessor.buildBlurredBackground(raw, 640, 220) : null;
 
         int collapsedId = getResources().getIdentifier("notification_download_collapsed", "layout", getPackageName());
         int expandedId = getResources().getIdentifier("notification_download_expanded", "layout", getPackageName());
@@ -790,11 +806,18 @@ public class DownloadForegroundService extends Service {
             int bgId = id("notif_bg"), thumbId = id("notif_thumb"), titleId = id("notif_title"),
                     qualId = id("notif_quality"), pctId = id("notif_percent"), progId = id("notif_progress"),
                     telId = id("notif_telemetry"), durId = id("notif_duration");
-            if (bgId != 0) expandedRv.setImageViewBitmap(bgId, blurredBg);
+            if (bgId != 0) {
+                if (isRich && blurredBg != null) {
+                    expandedRv.setViewVisibility(bgId, View.VISIBLE);
+                    expandedRv.setImageViewBitmap(bgId, blurredBg);
+                } else {
+                    expandedRv.setViewVisibility(bgId, View.GONE);
+                }
+            }
             if (thumbId != 0) expandedRv.setImageViewBitmap(thumbId, thumb);
             if (titleId != 0) expandedRv.setTextViewText(titleId, t.title);
             if (qualId != 0) {
-                if (t.quality != null && !t.quality.isEmpty()) {
+                if (!isMinimal && t.quality != null && !t.quality.isEmpty()) {
                     expandedRv.setViewVisibility(qualId, View.VISIBLE);
                     expandedRv.setTextViewText(qualId, t.quality);
                 } else {
@@ -810,9 +833,16 @@ public class DownloadForegroundService extends Service {
                     expandedRv.setViewVisibility(progId, View.GONE);
                 }
             }
-            if (telId != 0) expandedRv.setTextViewText(telId, telemetryLine);
+            if (telId != 0) {
+                if (isMinimal) {
+                    expandedRv.setViewVisibility(telId, View.GONE);
+                } else {
+                    expandedRv.setViewVisibility(telId, View.VISIBLE);
+                    expandedRv.setTextViewText(telId, telemetryLine);
+                }
+            }
             if (durId != 0) {
-                if (t.durationText != null && !t.durationText.isEmpty()) {
+                if (!isMinimal && t.durationText != null && !t.durationText.isEmpty()) {
                     expandedRv.setViewVisibility(durId, View.VISIBLE);
                     expandedRv.setTextViewText(durId, "Duration: " + t.durationText);
                 } else {

@@ -1,6 +1,6 @@
 (function (S) {
   const { $, $$, h, esc, icon } = S;
-  const A = S.app = { tasks: new Map(), settings: {}, config: {}, info: null, mode: 'video', url: '', lib: { q: '', sort: 'date', fmt: '', mode: '' }, online: false };
+  const A = S.app = { tasks: new Map(), settings: {}, config: {}, info: null, fetching: { url: '', promise: null, startedAt: 0, error: null }, mode: 'video', url: '', lib: { q: '', sort: 'date', fmt: '', mode: '' }, online: false };
   const NAV = [['home', 'Home', 'home'], ['video', 'Video Downloader', 'video'], ['audio', 'Audio Downloader', 'audio'], ['queue', 'Download Queue', 'queue'], ['history', 'Download History', 'history'], ['library', 'Media Library', 'library'], ['settings', 'Settings', 'settings'], ['themes', 'Theme Studio', 'theme'], ['about', 'About', 'info']];
   const BOTTOM = [['home', 'Home', 'home'], ['queue', 'Queue', 'queue'], ['history', 'History', 'history'], ['settings', 'Settings', 'settings']];
   const ACTIVE = ['FETCHING INFO', 'DOWNLOADING', 'MERGING', 'EMBEDDING METADATA'];
@@ -327,13 +327,52 @@
     wireUrlBox(u, $('#paste', v), () => { A.info = null; drawPreview(); }, () => { doFetch(); });
     u.onkeydown = (e) => { if (e.key === 'Enter') doFetch(); };
     $('#fetch', v).onclick = () => doFetch();
-    async function doFetch() {
-      const url = normalizeMediaUrl(u.value.trim()); A.url = url; u.value = url; if (!url) { u.classList.add('shake'); setTimeout(() => u.classList.remove('shake'), 400); return u.focus(); }
-      const b = $('#fetch', v); b.classList.add('loading'); b.innerHTML = '<span class="spinner" style="width:14px;height:14px;border-width:2px"></span><span>Fetching</span>';
+    function renderFetchLoading(url, startedAt) {
+      const b = $('#fetch', v);
+      if (b) { b.classList.add('loading'); b.innerHTML = '<span class="spinner" style="width:14px;height:14px;border-width:2px"></span><span>Fetching</span>'; }
       const ym = /(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{11})/.exec(url);
       const thumbBox = ym ? `<img src="https://i.ytimg.com/vi/${ym[1]}/hqdefault.jpg" alt="" class="sk-16x9" style="object-fit:cover">` : `<div class="skeleton sk-16x9"></div>`;
-      $('#pv', v).innerHTML = `<div class="dl-grid"><div class="card preview wide">${thumbBox}<div class="grow list" style="gap:8px"><div class="dim" style="font-size:12.5px">Fetching available qualities &amp; exact sizes…</div><div class="skeleton" style="height:18px;width:88%"></div><div class="skeleton" style="height:18px;width:62%"></div><div class="skeleton" style="height:22px;width:120px;border-radius:99px"></div></div></div><div class="card wide"><div class="sk-dd-row"><div class="skeleton" style="height:44px"></div><div class="skeleton" style="height:44px"></div><div class="skeleton" style="height:44px"></div></div><div class="skeleton" style="height:44px;margin-top:14px"></div></div></div>`;
-      try { A.info = await S.api.info(url); drawPreview(); } catch (e) { $('#pv', v).innerHTML = ''; fail(e); } finally { b.classList.remove('loading'); b.textContent = 'Fetch'; }
+      const pv = $('#pv', v);
+      pv.innerHTML = `<div class="dl-grid"><div class="card preview wide">${thumbBox}<div class="grow list" style="gap:8px"><div class="dim" style="font-size:12.5px">Fetching available qualities &amp; exact sizes… <span class="tnum" id="sv-fetch-el">0.0s</span></div><div class="skeleton" style="height:18px;width:88%"></div><div class="skeleton" style="height:18px;width:62%"></div><div class="skeleton" style="height:22px;width:120px;border-radius:99px"></div></div></div><div class="card wide"><div class="sk-dd-row"><div class="skeleton" style="height:44px"></div><div class="skeleton" style="height:44px"></div><div class="skeleton" style="height:44px"></div></div><div class="skeleton" style="height:44px;margin-top:14px"></div></div></div>`;
+      const elSpan = $('#sv-fetch-el', pv);
+      const timer = setInterval(() => {
+        if (!v.isConnected || !A.fetching.promise) { clearInterval(timer); return; }
+        if (elSpan) elSpan.textContent = ((Date.now() - startedAt) / 1000).toFixed(1) + 's';
+      }, 100);
+    }
+    async function attachInFlight(p) {
+      try {
+        await p;
+        if (v.isConnected) drawPreview();
+      } catch (e) {
+        if (v.isConnected) { $('#pv', v).innerHTML = ''; fail(e); }
+      } finally {
+        if (v.isConnected) {
+          const b = $('#fetch', v);
+          if (b) { b.classList.remove('loading'); b.textContent = 'Fetch'; }
+        }
+      }
+    }
+    async function doFetch() {
+      const url = normalizeMediaUrl(u.value.trim()); A.url = url; u.value = url;
+      if (!url) { u.classList.add('shake'); setTimeout(() => u.classList.remove('shake'), 400); return u.focus(); }
+      if (A.fetching.promise && A.fetching.url === url) {
+        renderFetchLoading(url, A.fetching.startedAt);
+        return attachInFlight(A.fetching.promise);
+      }
+      const startedAt = Date.now();
+      const p = S.api.info(url).then((res) => {
+        res._normUrl = url;
+        A.info = res;
+        A.fetching = { url: '', promise: null, startedAt: 0, error: null };
+        return res;
+      }).catch((err) => {
+        A.fetching = { url: '', promise: null, startedAt: 0, error: err };
+        throw err;
+      });
+      A.fetching = { url, promise: p, startedAt, error: null };
+      renderFetchLoading(url, startedAt);
+      return attachInFlight(p);
     }
     function drawPreview() {
       const i = A.info; const pv = $('#pv', v); if (!i) { pv.innerHTML = `<div class="empty card">${icon(audio ? 'audio' : 'video')}<b>Paste a link to begin</b><span>Studio reads the real formats and sizes from the source before you download.</span></div>`; return; }
@@ -365,7 +404,14 @@
       est(); $('#go', pv).onclick = (e) => startDownload(e.currentTarget);
       const pl = $('#pl', pv); if (pl) { const tg = () => { const on = pl.getAttribute('aria-checked') !== 'true'; pl.setAttribute('aria-checked', on); patchSettings({ playlist: on }, true).catch(() => pl.setAttribute('aria-checked', !on)); }; pl.onclick = tg; pl.onkeydown = (e) => (e.key === ' ' || e.key === 'Enter') && (e.preventDefault(), tg()); }
     }
-    drawPreview(); if (A.autoFetch && A.url) { A.autoFetch = false; doFetch(); }
+    const curNorm = normalizeMediaUrl(A.url || '');
+    if (A.fetching.promise && A.fetching.url === curNorm) {
+      renderFetchLoading(curNorm, A.fetching.startedAt);
+      attachInFlight(A.fetching.promise);
+    } else {
+      drawPreview();
+    }
+    if (A.autoFetch && A.url) { A.autoFetch = false; doFetch(); }
   }
   views.video = downloader; views.audio = downloader;
   views.queue = (v) => { v.innerHTML = `<div class="view-head"><h1>Download Queue</h1><span class="sp"></span><button class="btn sm secondary" data-c="completed">Clear completed</button><button class="btn sm secondary" data-c="stopped">Clear stopped</button><button class="btn sm secondary" data-c="failed">Clear failed</button><button class="btn sm danger" data-c="all">Clear all eligible</button></div><div class="list" data-queue-host="all"></div>`; $$('[data-c]', v).forEach((b) => b.onclick = () => clearQueue(b.dataset.c)); };
