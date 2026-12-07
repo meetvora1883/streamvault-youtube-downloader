@@ -53,16 +53,17 @@ public class YouTubeLoginActivity extends Activity {
         public void run() {
             if (finishedSaving) return;
             int count = countCapturedCookies();
-            if (hasAuthenticatedYouTubeCookies()) {
+            boolean authReady = hasAuthenticatedYouTubeCookies();
+            if (authReady) {
                 if (bottomStatusView != null) {
-                    bottomStatusView.setText("Account detected (" + count + " cookies)! Saving…");
+                    bottomStatusView.setText("Cookies captured: " + count + " (SID/SAPISID ready)! Saving…");
                     bottomStatusView.setTextColor(Color.parseColor("#3DDC97"));
                 }
                 saveCookiesAndFinish(false);
                 return;
             }
             if (bottomStatusView != null) {
-                bottomStatusView.setText("Cookies captured: " + count + " — sign in to auto-save");
+                bottomStatusView.setText("Cookies captured: " + count + " • Waiting for SID + SAPISID");
             }
             watcherHandler.postDelayed(this, 1500);
         }

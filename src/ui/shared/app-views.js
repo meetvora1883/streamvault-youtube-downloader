@@ -74,6 +74,7 @@
     },
     Appearance: (b) => { const d = document.createElement('div'); const o = () => [...S.themes.BUILTIN.map((t) => ({ value: t.id, label: t.name, group: 'Built-in' })), ...S.themes.custom.map((t) => ({ value: t.id, label: t.name, group: 'Custom' }))]; dd(d, { options: o(), value: S.themes.current, searchable: true, ariaLabel: 'Theme', onChange: (v) => { S.themes.apply(v); patchSettings({ theme: v }, true).catch(() => { }); } }); const bt = h(`<a class="btn secondary" href="#themes">${icon('theme')}Open Theme Studio</a>`); b.append(row('Theme', 'Applies instantly and is remembered.', d), row('Create or edit themes', 'Colors, radius, glass, blur, shadows, motion, fonts.', bt)); },
     Notifications: (b) => {
+      const box = h('<div class="list" data-sec="Notifications"></div>');
       if (A.config.native) {
         const mp = (S.mobile && S.mobile.prefs) || { notifEnabled: true, notifStyle: 'rich', privacyMode: false, wifiOnly: false };
         const mobTog = (id, key, val) => {
@@ -121,7 +122,7 @@
           if (SVNotif && SVNotif.openBatterySettings) SVNotif.openBatterySettings().catch(() => {});
           else say('info', 'Battery Optimization', 'Allow StreamVault to run in the background in Android Settings.');
         };
-        b.append(
+        box.append(
           row('Download Notifications', 'Show active, completed, and error download notification cards.', mobTog('mn_en', 'notifEnabled', mp.notifEnabled !== false)),
           row('Notification View Style', 'Choose how StreamVault notification cards appear in your shade.', styleSel),
           row('Live Shade Preview', 'Push a sample notification card to test the selected style.', prevBtn),
@@ -129,6 +130,7 @@
           row('Wi-Fi Only Downloads', 'Auto-pause active downloads when switching to cellular data.', mobTog('mn_wifi', 'wifiOnly', !!mp.wifiOnly)),
           row('Battery Optimization', 'Prevent Android from killing background downloads.', batBtn)
         );
+        b.append(box);
         return;
       }
       const np = { enabled: true, soundOnComplete: true, privacyMode: false, taskbarProgress: true, ...S.store.get('win_notif_prefs', {}) };
@@ -138,12 +140,13 @@
         t.onclick = f; t.onkeydown = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); f(); } };
         return t;
       };
-      b.append(
+      box.append(
         row('Enable Windows Toasts', 'Show native Windows 10/11 notifications with video thumbnails.', winTog('enabled')),
         row('Sound on Completion', 'Play notification sound when a download finishes.', winTog('soundOnComplete')),
         row('Privacy Mode', 'Hide video titles and thumbnails in Windows Toast notifications.', winTog('privacyMode')),
         row('Taskbar Progress Bar', 'Show live download progress on the StreamVault taskbar icon.', winTog('taskbarProgress'))
       );
+      b.append(box);
     },
     Download: (b) => { b.append(row('Output filename template', 'yt-dlp template, relative to the download folder.', txt('output_template')), row('Allow playlists', 'When off, only the single video is downloaded.', tog('playlist')), row('Embed thumbnail', 'JPEG cover art in MP4, MKV, MP3 and M4A.', tog('embed_thumbnail')), row('Embed metadata', 'Title, artist and channel via FFmpeg.', tog('embed_metadata'))); },
     Audio: (b) => { b.append(row('Default audio format', '', sel('audio_format', opt(fmtA), 'Audio format')), row('Default bitrate', 'Used when a request doesn’t specify one.', sel('audio_bitrate', opt([['320', '320 kbps — STUDIO'], ['256', '256 kbps — HIGH'], ['192', '192 kbps — STANDARD'], ['128', '128 kbps — LITE']]), 'Bitrate'))); },
@@ -184,15 +187,16 @@
         const opt1 = h(`<div class="row wrap"><button class="btn primary" id="ytlogin">Sign in to YouTube (Auto-Save)</button><button class="btn ghost danger" id="cd" ${A.config.cookies ? '' : 'disabled'}>Sign Out / Clear</button></div>`);
         $('#ytlogin', opt1).onclick = async () => { try { const r = await S.api.post('/api/cookies/youtube-login'); if (r.cookies) { A.config.cookies = true; A.config.account_email = r.account_email || ''; say('success', 'YouTube signed in', A.config.account_email ? `Signed in as ${A.config.account_email}` : 'Session cookies saved for downloads'); I.route(); } else say('info', 'Sign-in cancelled', 'No cookies were saved'); } catch (x) { fail(x); } };
         $('#cd', opt1).onclick = async () => { try { await S.api.del('/api/cookies'); A.config.cookies = false; A.config.account_email = ''; say('info', 'Cookies removed'); I.route(); } catch (x) { fail(x); } };
-        b.append(row('Option 1 — In-App YouTube Sign-In', 'Opens an embedded browser and captures session cookies automatically.', opt1));
+        b.append(row('Option 1 — In-App YouTube Sign-In', 'Chrome websites use FedCM/Credential Manager, whereas YouTube downloads need youtube.com cookies.txt. Sign in once here to save cookies for 1 year.', opt1));
         const opt2 = h(`<div class="row wrap"><input type="file" accept=".txt" hidden id="cf"><button class="btn secondary" id="cb">${icon('save')}Import cookies.txt</button><button class="btn secondary" id="cp">Paste Cookie Text</button></div>`);
         $('#cb', opt2).onclick = () => $('#cf', opt2).click();
         $('#cf', opt2).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); try { const r = await S.api.req('POST', '/api/cookies/upload', fd); A.config.cookies = true; say('success', 'Cookies saved', `${r.entries} entries stored privately for your session`); I.route(); } catch (x) { fail(x); } };
         $('#cp', opt2).onclick = openPasteModal;
         b.append(row('Option 2 — Import or Paste cookies.txt', A.config.cookies ? 'Cookies are stored privately on-device. Contents are never shown.' : 'Netscape format, up to 1 MB.', opt2));
-        const opt3 = h(`<button class="btn secondary" id="ytapp">Open YouTube App</button>`);
-        opt3.onclick = () => { S.native.openYouTubeApp().catch((x) => fail(x)); };
-        b.append(row('Option 3 — Open YouTube App', 'Note: Android sandboxes external apps, so signing in inside the YouTube app cannot share cookies with StreamVault.', opt3));
+        const opt3 = h(`<div class="row wrap"><button class="btn secondary" id="ytct">Open Chrome Tab</button><button class="btn secondary" id="ytapp">Open YouTube App</button></div>`);
+        $('#ytct', opt3).onclick = () => { S.native.openYouTubeCustomTab().catch((x) => fail(x)); };
+        $('#ytapp', opt3).onclick = () => { S.native.openYouTubeApp().catch((x) => fail(x)); };
+        b.append(row('Option 3 — Browse or Share from YouTube', 'Android sandboxes external apps, so Chrome/YouTube cannot share cookies directly—use these to browse and Share links into StreamVault.', opt3));
         b.append(row('YouTube PO Token (Optional)', 'Bypass GVS PO Token / SABR 403 blocks if needed (e.g. web.gvs+XXX or android.gvs+XXX).', txt('po_token', 'e.g. web.gvs+XXX')));
         b.append(h(`<details class="errdet" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600;font-size:13px">How to get cookies.txt (3 steps)</summary><ol class="dim" style="margin:8px 0 0 18px;font-size:12.5px;line-height:1.6"><li>Open YouTube in a browser (Chrome / Kiwi / Firefox) and sign in.</li><li>Export cookies in Netscape format using a <b>Get cookies.txt LOCALLY</b> extension (or tap <b>Sign in to YouTube</b> above).</li><li>Tap <b>Import cookies.txt</b> or <b>Paste Cookie Text</b> above.</li></ol></details>`));
         return;
@@ -333,7 +337,16 @@
     const SEC = SECS(A.config.admin); let cur = SEC.includes(I.settingsTab) ? I.settingsTab : 'General';
     v.innerHTML = `<div class="view-head"><h1>Settings</h1></div><div class="set-tabs" role="tablist"></div><div class="card set-sec" id="sb"></div>`;
     const tabs = $('.set-tabs', v); SEC.forEach((s) => { const b = h(`<button role="tab" aria-selected="${s === cur}">${s}</button>`); b.onclick = () => { I.settingsTab = cur = s; $$('button', tabs).forEach((x) => x.setAttribute('aria-selected', x === b)); draw(); }; tabs.append(b); });
-    const draw = () => { I.dropdowns?.forEach?.((d) => d.close(false)); const sb = $('#sb', v); sb.replaceChildren(); sb.style.animation = 'none'; void sb.offsetWidth; sb.style.animation = ''; SECTIONS[cur](sb); };
+    const draw = () => {
+      const activeTab = cur;
+      I.dropdowns?.forEach?.((d) => d.close(false));
+      const sb = $('#sb', v);
+      if (!sb || !sb.isConnected || cur !== activeTab) return;
+      sb.replaceChildren();
+      sb.dataset.activeSec = activeTab;
+      sb.style.animation = 'none'; void sb.offsetWidth; sb.style.animation = '';
+      SECTIONS[activeTab](sb);
+    };
     draw();
   };
   const wireAbout = (root, inSettings) => {
