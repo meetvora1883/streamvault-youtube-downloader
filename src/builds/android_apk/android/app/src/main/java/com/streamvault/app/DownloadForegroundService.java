@@ -62,10 +62,12 @@ public class DownloadForegroundService extends Service {
 
     public static final int SUMMARY_ID = 100;
     public static final int NETWORK_ALERT_ID = 101;
+    public static final int PREVIEW_NOTIF_ID = 109;
 
     public static final String ACTION_UPDATE_TASK = "com.streamvault.app.FG_UPDATE_TASK";
     public static final String ACTION_REMOVE_TASK = "com.streamvault.app.FG_REMOVE_TASK";
     public static final String ACTION_SHOW_ALERT = "com.streamvault.app.FG_SHOW_ALERT";
+    public static final String ACTION_PREVIEW_STYLE = "com.streamvault.app.FG_PREVIEW_STYLE";
     public static final String EXTRA_TASK_JSON = "task_json";
     public static final String EXTRA_TASK_ID = "task_id";
     public static final String EXTRA_ALERT_TITLE = "alert_title";
@@ -206,6 +208,12 @@ public class DownloadForegroundService extends Service {
         i.setAction(ACTION_SHOW_ALERT);
         i.putExtra(EXTRA_ALERT_TITLE, title);
         i.putExtra(EXTRA_ALERT_MSG, msg);
+        ctx.startService(i);
+    }
+
+    public static void previewStyle(Context ctx) {
+        Intent i = new Intent(ctx, DownloadForegroundService.class);
+        i.setAction(ACTION_PREVIEW_STYLE);
         ctx.startService(i);
     }
 
@@ -632,6 +640,25 @@ public class DownloadForegroundService extends Service {
             String t = intent.getStringExtra(EXTRA_ALERT_TITLE);
             String m = intent.getStringExtra(EXTRA_ALERT_MSG);
             postAlertNotification(t, m, (int) (System.currentTimeMillis() % 10000) + 200);
+        } else if (ACTION_PREVIEW_STYLE.equals(action)) {
+            renderPool.execute(() -> {
+                if (nm == null) return;
+                TaskSnapshot sample = new TaskSnapshot();
+                sample.id = "preview_style";
+                sample.title = "StreamVault Notification Preview";
+                sample.status = "DOWNLOADING";
+                sample.quality = "1080p";
+                sample.percent = 64;
+                sample.downloaded = 128L * 1024 * 1024;
+                sample.total = 200L * 1024 * 1024;
+                sample.speed = 8.4 * 1024 * 1024;
+                sample.etaSeconds = 9;
+                sample.durationText = "12:34";
+                Notification n = buildTaskNotification(sample);
+                n.flags &= ~Notification.FLAG_ONGOING_EVENT;
+                n.flags |= Notification.FLAG_AUTO_CANCEL;
+                nm.notify(PREVIEW_NOTIF_ID, n);
+            });
         }
 
         return START_STICKY;

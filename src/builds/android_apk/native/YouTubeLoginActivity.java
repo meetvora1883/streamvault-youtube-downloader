@@ -52,13 +52,17 @@ public class YouTubeLoginActivity extends Activity {
         @Override
         public void run() {
             if (finishedSaving) return;
+            int count = countCapturedCookies();
             if (hasAuthenticatedYouTubeCookies()) {
                 if (bottomStatusView != null) {
-                    bottomStatusView.setText("Account detected! Saving cookies…");
+                    bottomStatusView.setText("Account detected (" + count + " cookies)! Saving…");
                     bottomStatusView.setTextColor(Color.parseColor("#3DDC97"));
                 }
                 saveCookiesAndFinish(false);
                 return;
+            }
+            if (bottomStatusView != null) {
+                bottomStatusView.setText("Cookies captured: " + count + " — sign in to auto-save");
             }
             watcherHandler.postDelayed(this, 1500);
         }
@@ -96,6 +100,17 @@ public class YouTubeLoginActivity extends Activity {
 
         topBar.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        Button emailBtn = new Button(this);
+        emailBtn.setText("Email");
+        emailBtn.setOnClickListener(v -> {
+            try {
+                Intent pickIntent = AccountManager.newChooseAccountIntent(
+                        null, null, new String[]{"com.google"}, null, null, null, null);
+                startActivityForResult(pickIntent, REQ_PICK_ACCOUNT);
+            } catch (Exception ignored) {}
+        });
+        topBar.addView(emailBtn);
+
         Button cancelBtn = new Button(this);
         cancelBtn.setText("Cancel");
         cancelBtn.setOnClickListener(v -> {
@@ -118,10 +133,7 @@ public class YouTubeLoginActivity extends Activity {
         ws.setJavaScriptEnabled(true);
         ws.setDomStorageEnabled(true);
         ws.setDatabaseEnabled(true);
-        String ua = ws.getUserAgentString();
-        if (ua != null) {
-            ws.setUserAgentString(ua.replace("; wv)", ")").replace("; wv ", " "));
-        }
+        ws.setUserAgentString("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
 
@@ -168,7 +180,7 @@ public class YouTubeLoginActivity extends Activity {
         bottomBar.addView(bottomStatusView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Button saveBtn = new Button(this);
-        saveBtn.setText("Save Cookies & Return");
+        saveBtn.setText("Save Cookies");
         saveBtn.setBackgroundColor(Color.parseColor("#3DD9EB"));
         saveBtn.setTextColor(Color.parseColor("#04121A"));
         saveBtn.setOnClickListener(v -> saveCookiesAndFinish(true));
@@ -187,13 +199,7 @@ public class YouTubeLoginActivity extends Activity {
         if (preEmail != null && !preEmail.trim().isEmpty()) {
             loadLoginForEmail(preEmail.trim());
         } else {
-            try {
-                Intent pickIntent = AccountManager.newChooseAccountIntent(
-                        null, null, new String[]{"com.google"}, null, null, null, null);
-                startActivityForResult(pickIntent, REQ_PICK_ACCOUNT);
-            } catch (Exception e) {
-                webView.loadUrl(LOGIN_URL);
-            }
+            webView.loadUrl(LOGIN_URL);
         }
     }
 
@@ -229,6 +235,28 @@ public class YouTubeLoginActivity extends Activity {
         }
     }
 
+    private int countCapturedCookies() {
+        CookieManager cm = CookieManager.getInstance();
+        cm.flush();
+        Map<String, String> merged = new LinkedHashMap<>();
+        String[] urls = new String[]{
+                "https://www.youtube.com",
+                "https://m.youtube.com",
+                "https://youtube.com",
+                "https://accounts.google.com",
+                "https://www.google.com"
+        };
+        for (String u : urls) {
+            String raw = cm.getCookie(u);
+            if (raw == null || raw.isEmpty()) continue;
+            for (String pair : raw.split(";")) {
+                int eq = pair.indexOf('=');
+                if (eq > 0) merged.put(pair.substring(0, eq).trim(), pair.substring(eq + 1).trim());
+            }
+        }
+        return merged.size();
+    }
+
     private boolean hasAuthenticatedYouTubeCookies() {
         CookieManager cm = CookieManager.getInstance();
         cm.flush();
@@ -236,10 +264,12 @@ public class YouTubeLoginActivity extends Activity {
         String c2 = cm.getCookie("https://m.youtube.com");
         String c3 = cm.getCookie("https://youtube.com");
         String combined = (c1 != null ? c1 : "") + ";" + (c2 != null ? c2 : "") + ";" + (c3 != null ? c3 : "");
-        boolean hasSid = combined.contains("SID=");
-        boolean hasAuth = combined.contains("SAPISID=")
+        boolean hasSid = combined.contains("SID=")
                 || combined.contains("__Secure-1PSID=")
                 || combined.contains("__Secure-3PSID=");
+        boolean hasAuth = combined.contains("SAPISID=")
+                || combined.contains("__Secure-1PAPISID=")
+                || combined.contains("__Secure-3PAPISID=");
         return hasSid && hasAuth;
     }
 

@@ -16,6 +16,12 @@
   let engine = { downloadDir: '', downloadSubdir: 'StreamVault', downloadSubdirDisplay: 'Downloads/StreamVault', ytdlp: 'bundled', cookies: false, workingClient: ld('working_client', '') }; const ctls = {}; let lastEmit = {};
   tasks.forEach((t) => { if (ACTIVE.includes(t.status)) t.status = 'QUEUED'; });
   const saveTasks = S.debounce(() => sv('tasks', tasks), 300);
+  const emit = (m) => {
+    if (S.ws && S.ws._emit) S.ws._emit(m);
+    if (m && m.type === 'task' && m.task) document.dispatchEvent(new CustomEvent('sv-task', { detail: m.task }));
+    else if (m && m.type === 'completed' && m.task) document.dispatchEvent(new CustomEvent('sv-task-completed', { detail: m.task }));
+    else if (m && m.type === 'removed' && m.id) document.dispatchEvent(new CustomEvent('sv-task-removed', { detail: m.id }));
+  };
   let fetchLogs = ld('fetch_logs', []);
   function emitFetchLog(category, stage, detail, t0) {
     const elapsedSec = t0 ? `+${((Date.now() - t0) / 1000).toFixed(2)}s` : '+0.00s';
@@ -130,19 +136,22 @@
     return `bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
   };
   function netArgs(forInfo = false, fallback = false) {
-    const tmo = Math.min(settings.timeout || 12, forInfo ? 10 : 12);
+    const tmo = forInfo ? 8 : Math.min(settings.timeout || 12, 12);
     const a = ['--socket-timeout', String(tmo), '-4'];
-    if (forInfo) a.push('--retries', '2');
+    if (forInfo) a.push('--retries', '1');
     if (settings.proxy) a.push('--proxy', settings.proxy);
     const poToken = (settings.po_token || '').trim();
     const poSuffix = poToken ? `;po_token=${poToken}` : '';
     if (engine.cookies) {
-      a.push('--cookies', engine.cookiesPath, '--extractor-args', `youtube:player_client=tv_samsung,web_embedded,web;skip=translated_subs${poSuffix}`);
+      const cli = forInfo ? 'tv_samsung,web_embedded' : 'tv_samsung,web_embedded,web';
+      const skip = forInfo ? ';skip=hls,translated_subs' : ';skip=translated_subs';
+      a.push('--cookies', engine.cookiesPath, '--extractor-args', `youtube:player_client=${cli}${skip}${poSuffix}`);
     } else if (fallback) {
       a.push('--extractor-args', `youtube:player_client=android,web_embedded,ios;skip=translated_subs${poSuffix}`);
+    } else if (forInfo) {
+      a.push('--extractor-args', `youtube:player_client=android,web_embedded;skip=hls,translated_subs${poSuffix}`);
     } else {
-      const skipPart = forInfo ? ';skip=hls,translated_subs' : ';skip=translated_subs';
-      a.push('--extractor-args', `youtube:player_client=default,android${skipPart}${poSuffix}`);
+      a.push('--extractor-args', `youtube:player_client=default,android;skip=translated_subs${poSuffix}`);
     }
     return a;
   }

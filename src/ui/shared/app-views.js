@@ -100,11 +100,21 @@
             ariaLabel: 'Notification View Style',
             onChange: (v) => {
               if (S.mobile && S.mobile.savePrefs) S.mobile.savePrefs({ notifStyle: v });
+              const SVNotif = window.Capacitor?.Plugins?.StreamVaultNotification;
+              if (SVNotif && SVNotif.previewNotification) SVNotif.previewNotification().catch(() => {});
               say('success', 'Notifications', `Notification style set to ${v}`);
             }
           });
           return d;
         })();
+        const prevBtn = h('<button type="button" class="btn secondary">Preview Notification</button>');
+        prevBtn.onclick = () => {
+          const SVNotif = window.Capacitor?.Plugins?.StreamVaultNotification;
+          if (SVNotif && SVNotif.previewNotification) {
+            SVNotif.previewNotification().catch(() => {});
+            say('info', 'Preview Sent', 'Check your notification shade.');
+          }
+        };
         const batBtn = h('<button type="button" class="btn secondary">Battery Settings</button>');
         batBtn.onclick = () => {
           const SVNotif = window.Capacitor?.Plugins?.StreamVaultNotification;
@@ -114,6 +124,7 @@
         b.append(
           row('Download Notifications', 'Show active, completed, and error download notification cards.', mobTog('mn_en', 'notifEnabled', mp.notifEnabled !== false)),
           row('Notification View Style', 'Choose how StreamVault notification cards appear in your shade.', styleSel),
+          row('Live Shade Preview', 'Push a sample notification card to test the selected style.', prevBtn),
           row('Notification Privacy Mode', 'Hide video titles and thumbnails on the lock screen.', mobTog('mn_priv', 'privacyMode', !!mp.privacyMode)),
           row('Wi-Fi Only Downloads', 'Auto-pause active downloads when switching to cellular data.', mobTog('mn_wifi', 'wifiOnly', !!mp.wifiOnly)),
           row('Battery Optimization', 'Prevent Android from killing background downloads.', batBtn)

@@ -178,6 +178,12 @@ public class StreamVaultNotificationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void previewNotification(PluginCall call) {
+        DownloadForegroundService.previewStyle(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
     public void showAlertNotification(PluginCall call) {
         String title = call.getString("title", "StreamVault");
         String message = call.getString("message", "");
@@ -192,6 +198,7 @@ public class StreamVaultNotificationPlugin extends Plugin {
                 .edit();
         if (call.hasOption("privacyMode")) ed.putBoolean("privacyMode", Boolean.TRUE.equals(call.getBoolean("privacyMode")));
         if (call.hasOption("wifiOnly")) ed.putBoolean("wifiOnly", Boolean.TRUE.equals(call.getBoolean("wifiOnly")));
+        if (call.hasOption("notificationsEnabled")) ed.putBoolean("notificationsEnabled", Boolean.TRUE.equals(call.getBoolean("notificationsEnabled")));
         if (call.hasOption("notifEnabled")) ed.putBoolean("notifEnabled", Boolean.TRUE.equals(call.getBoolean("notifEnabled")));
         if (call.hasOption("notifStyle")) ed.putString("notifStyle", call.getString("notifStyle", "rich"));
         if (call.hasOption("serverUrl")) ed.putString("serverUrl", call.getString("serverUrl", ""));

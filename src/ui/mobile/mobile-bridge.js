@@ -28,6 +28,7 @@
       SVNotif.setPreferences({
         privacyMode: !!prefs.privacyMode,
         wifiOnly: !!prefs.wifiOnly,
+        notificationsEnabled: prefs.notifEnabled !== false,
         notifEnabled: prefs.notifEnabled !== false,
         notifStyle: prefs.notifStyle || 'rich',
       }).catch(() => {});
