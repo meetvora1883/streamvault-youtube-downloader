@@ -14,6 +14,7 @@ call npm install || goto :err
 if not exist bin mkdir bin
 echo (optional) Place ffmpeg.exe and deno.exe in src\builds\windows_exe\bin to bundle them.
 echo [3/3] Building installer...
+set CSC_IDENTITY_AUTO_DISCOVERY=false
 call npm run dist || goto :err
 echo Done. Output: src\builds\windows_exe\dist
 pause & exit /b 0

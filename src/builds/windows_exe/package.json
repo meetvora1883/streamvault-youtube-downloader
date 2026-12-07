@@ -1,6 +1,6 @@
 {
   "name": "streamvault",
-  "version": "3.0.0",
+  "version": "3.6.0",
   "description": "StreamVault desktop app",
   "main": "main.js",
   "author": "StreamVault",
@@ -56,7 +56,8 @@
         "nsis",
         "portable"
       ],
-      "icon": "icon.ico"
+      "icon": "icon.ico",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
