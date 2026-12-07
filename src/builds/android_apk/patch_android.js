@@ -197,11 +197,18 @@ edit(manifestPath, (s) => {
       `        </service>\n\n` +
       `        <receiver\n` +
       `            android:name=".NotificationActionReceiver"\n` +
-      `            android:exported="false" />\n\n` +
-      `        <activity\n` +
-      `            android:name=".YouTubeLoginActivity"\n` +
       `            android:exported="false" />\n`;
     s = s.replace('</application>', `${components}    </application>`);
+  }
+
+  if (!s.includes('YouTubeLoginActivity')) {
+    const ytAct =
+      `\n        <activity\n` +
+      `            android:name=".YouTubeLoginActivity"\n` +
+      `            android:exported="false"\n` +
+      `            android:theme="@style/AppTheme"\n` +
+      `            android:configChanges="orientation|screenSize|keyboardHidden" />\n`;
+    s = s.replace('</application>', `${ytAct}    </application>`);
   }
 
   return s;

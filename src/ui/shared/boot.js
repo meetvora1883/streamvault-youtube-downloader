@@ -23,8 +23,11 @@
     try {
       if (S.env.capacitor && !S.native.active) { showUnavailable({ title: 'Download engine missing', text: 'This build of the app doesn’t include its download engine. Reinstall the latest APK or rebuild it with 4_build_apk_no_studio.bat.', noRetry: true }); return; }
       if (S.native.active) {
-        showUnavailable({ title: 'Preparing the download engine', text: 'First launch unpacks yt-dlp and FFmpeg on this phone. This can take a few seconds.', spin: true });
-        try { await S.native.init(); } catch (e) { showUnavailable({ title: 'The download engine couldn’t start', text: String(e && e.message || e).slice(0, 200) + ' Close the app and open it again.' }); return; }
+        const unpacked = !!S.store.get('sv_engine_unpacked', false);
+        if (!unpacked) {
+          showUnavailable({ title: 'Preparing StreamVault engine', text: 'First launch unpacks yt-dlp and FFmpeg on this phone. This only happens once.', spin: true });
+        }
+        try { await S.native.init(); S.store.set('sv_engine_unpacked', true); } catch (e) { showUnavailable({ title: 'The download engine couldn’t start', text: String(e && e.message || e).slice(0, 200) + ' Close the app and open it again.' }); return; }
       } else {
         const ok = await S.api.health();
         if (!ok) { showUnavailable(); return; }

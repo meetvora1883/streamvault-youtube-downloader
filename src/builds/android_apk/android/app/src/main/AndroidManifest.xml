@@ -76,6 +76,12 @@
         <receiver
             android:name=".NotificationActionReceiver"
             android:exported="false" />
+    
+        <activity
+            android:name=".YouTubeLoginActivity"
+            android:exported="false"
+            android:theme="@style/AppTheme"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
     </application>
 
     <!-- Permissions -->

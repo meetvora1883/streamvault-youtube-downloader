@@ -166,13 +166,21 @@
     const ctl = ctls[t.id] = { stop: false, pause: false };
     set(t, { status: 'FETCHING INFO', error: null });
     try {
-      const attempts = settings.retries + 1; let out = null; let skipThumbnail = false; let fallback = false;
+      const attempts = settings.retries + 1; let out = null; let skipThumbnail = false; let fallback = false; let engineUpdated = false;
       for (let a = 0; a < attempts; a++) {
         if (ctl.stop || ctl.pause) throw new Error('cancel');
         try { set(t, { status: 'DOWNLOADING' }); out = await plugin.download({ id: t.id, url: t.url, args: buildArgs(t, engine.downloadDir, { skipThumbnail, fallback }) }); break; }
         catch (e) {
           if (ctl.stop || ctl.pause) throw new Error('cancel');
           const rawMsg = String(e && e.message || e || '');
+          if (!engineUpdated && /(new_player_ytcfg|unboundlocalerror)/i.test(rawMsg)) {
+            engineUpdated = true;
+            set(t, { status: 'FETCHING INFO', error: 'Updating download engine…' });
+            S.toast && S.toast.show({ type: 'info', title: 'Updating engine', msg: 'Updating yt-dlp nightly to fix YouTube extraction…' });
+            try { await (plugin.updateEngine ? plugin.updateEngine() : plugin.updateYtdlp()); } catch {}
+            a--;
+            continue;
+          }
           if (!skipThumbnail && /(embedthumbnail|atomicparsley|mutagen|convert-thumbnails)/i.test(rawMsg)) {
             skipThumbnail = true;
             a--;
@@ -244,7 +252,13 @@
     try { r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, false)] }); }
     catch (e) {
       const raw = String(e && e.message || e || '');
-      if (!engine.cookies && /(403|sabr|sign in|bot)/i.test(raw)) {
+      if (/(new_player_ytcfg|unboundlocalerror)/i.test(raw)) {
+        S.toast && S.toast.show({ type: 'info', title: 'Updating engine', msg: 'Updating yt-dlp nightly to fix YouTube extraction…' });
+        try {
+          await (plugin.updateEngine ? plugin.updateEngine() : plugin.updateYtdlp());
+          r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, false)] });
+        } catch (e2) { throw E(friendly(e2 && e2.message || e2), 502); }
+      } else if (!engine.cookies && /(403|sabr|sign in|bot)/i.test(raw)) {
         try { r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] }); }
         catch (e2) { throw E(friendly(e2 && e2.message || e2), 502); }
       } else {

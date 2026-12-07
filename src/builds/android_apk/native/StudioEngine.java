@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Runs the bundled yt-dlp (Python) and FFmpeg on the phone. The web UI calls these methods
@@ -47,6 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class StudioEngine extends Plugin {
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final AtomicBoolean updating = new AtomicBoolean(false);
+    private final ReentrantReadWriteLock engineLock = new ReentrantReadWriteLock();
     private boolean ready = false;
 
     public static File getDownloadDir(android.content.Context ctx) {
@@ -105,15 +107,25 @@ public class StudioEngine extends Plugin {
     @PluginMethod
     public void init(final PluginCall call) {
         pool.execute(() -> {
+            engineLock.writeLock().lock();
             try {
-                synchronized (StudioEngine.this) {
-                    if (!ready) {
-                        Application app = (Application) getContext().getApplicationContext();
-                        YoutubeDL.getInstance().init(app);
-                        FFmpeg.getInstance().init(app);
-                        try { Aria2c.getInstance().init(app); } catch (Exception ignored) {}
-                        ready = true;
+                if (!ready) {
+                    Application app = (Application) getContext().getApplicationContext();
+                    YoutubeDL.getInstance().init(app);
+                    FFmpeg.getInstance().init(app);
+                    try { Aria2c.getInstance().init(app); } catch (Exception ignored) {}
+
+                    android.content.SharedPreferences prefs = getContext()
+                            .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE);
+                    long lastUpdate = prefs.getLong("last_ytdlp_update", 0L);
+                    long now = System.currentTimeMillis();
+                    if (lastUpdate == 0L || (now - lastUpdate) > 24L * 60L * 60L * 1000L) {
+                        try {
+                            YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._NIGHTLY);
+                            prefs.edit().putLong("last_ytdlp_update", now).apply();
+                        } catch (Exception ignored) {}
                     }
+                    ready = true;
                 }
                 JSObject r = new JSObject();
                 r.put("downloadDir", downloadDir().getAbsolutePath());
@@ -122,6 +134,8 @@ public class StudioEngine extends Plugin {
                 call.resolve(r);
             } catch (Exception e) {
                 call.reject(message(e));
+            } finally {
+                engineLock.writeLock().unlock();
             }
         });
     }
@@ -131,6 +145,7 @@ public class StudioEngine extends Plugin {
         final String url = call.getString("url");
         final JSArray args = call.getArray("args");
         pool.execute(() -> {
+            engineLock.readLock().lock();
             try {
                 YoutubeDLRequest req = new YoutubeDLRequest(url);
                 req.addOption("-J");
@@ -141,6 +156,8 @@ public class StudioEngine extends Plugin {
                 call.resolve(o);
             } catch (Exception e) {
                 call.reject(message(e));
+            } finally {
+                engineLock.readLock().unlock();
             }
         });
     }
@@ -151,6 +168,7 @@ public class StudioEngine extends Plugin {
         final String url = call.getString("url");
         final JSArray args = call.getArray("args");
         pool.execute(() -> {
+            engineLock.readLock().lock();
             try {
                 YoutubeDLRequest req = new YoutubeDLRequest(url);
                 addArgs(req, args);
@@ -168,6 +186,8 @@ public class StudioEngine extends Plugin {
                 call.resolve(o);
             } catch (Exception e) {
                 call.reject(message(e));
+            } finally {
+                engineLock.readLock().unlock();
             }
         });
     }
@@ -300,10 +320,14 @@ public class StudioEngine extends Plugin {
             return;
         }
         pool.execute(() -> {
+            engineLock.writeLock().lock();
             try {
                 Application app = (Application) getContext().getApplicationContext();
                 YoutubeDL.UpdateStatus status = YoutubeDL.getInstance()
                         .updateYoutubeDL(app, YoutubeDL.UpdateChannel._NIGHTLY);
+                getContext()
+                        .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                        .edit().putLong("last_ytdlp_update", System.currentTimeMillis()).apply();
                 JSObject o = new JSObject();
                 o.put("status", status != null ? status.name() : "DONE");
                 o.put("updated", status == YoutubeDL.UpdateStatus.DONE);
@@ -311,6 +335,7 @@ public class StudioEngine extends Plugin {
             } catch (Exception e) {
                 call.reject(message(e));
             } finally {
+                engineLock.writeLock().unlock();
                 updating.set(false);
             }
         });
@@ -318,8 +343,12 @@ public class StudioEngine extends Plugin {
 
     @PluginMethod
     public void loginYouTube(PluginCall call) {
-        Intent intent = new Intent(getContext(), YouTubeLoginActivity.class);
-        startActivityForResult(call, intent, "onYouTubeLoginResult");
+        try {
+            Intent intent = new Intent(getContext(), YouTubeLoginActivity.class);
+            startActivityForResult(call, intent, "onYouTubeLoginResult");
+        } catch (Exception e) {
+            call.reject("Could not open YouTube login: " + message(e));
+        }
     }
 
     @ActivityCallback

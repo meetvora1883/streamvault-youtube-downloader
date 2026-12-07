@@ -6,12 +6,18 @@
 .dd-panel::-webkit-scrollbar,.modal-body::-webkit-scrollbar{width:6px}
 .queue-list::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--accent-2) 35%,transparent);background-clip:padding-box}
 /* buttons */
-.btn{--b:var(--surface-3);display:inline-flex;align-items:center;justify-content:center;gap:8px;height:var(--control-h);padding:0 16px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--b);color:var(--text);font:inherit;font-weight:560;cursor:pointer;position:relative;transition:transform var(--dur) var(--ease),background var(--dur),border-color var(--dur),box-shadow var(--dur);white-space:nowrap}
+.btn{--b:var(--surface-3);display:inline-flex;align-items:center;justify-content:center;gap:8px;height:var(--control-h);padding:0 16px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--b);color:var(--text);font:inherit;font-weight:560;cursor:pointer;position:relative;transition:transform 0.14s cubic-bezier(0.22,1,0.36,1),filter 0.14s ease,background var(--dur),border-color var(--dur),box-shadow var(--dur);white-space:nowrap}
 .btn:hover{border-color:var(--border-strong);background:color-mix(in srgb,var(--b) 85%,var(--text))}
-.btn:active{transform:scale(.97)}
+.btn:active,.dd-btn:active{transform:scale(0.96);filter:brightness(0.92)}
 .btn[disabled]{opacity:.45;pointer-events:none}
 .btn.loading{opacity:.88;pointer-events:none;gap:8px}
 .btn.primary.loading{color:#04121A;filter:brightness(1.05)}
+.sk-card{display:flex;gap:12px;align-items:center;padding:12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface)}
+.sk-thumb{width:96px;height:54px;border-radius:8px;flex:none}
+.sk-preview-grid{display:grid;gap:14px}
+.sk-16x9{width:100%;aspect-ratio:16/9;max-width:240px;border-radius:10px}
+.sk-dd-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media (max-width:599.98px){.sk-16x9{max-width:none}.sk-dd-row{grid-template-columns:1fr}}
 .btn.primary{background:var(--grad);color:var(--on-accent);border-color:transparent;box-shadow:0 6px 18px color-mix(in srgb,var(--accent) 28%,transparent)}
 .btn.primary:hover{filter:brightness(1.08)}
 .btn.secondary{background:var(--glass-bg);backdrop-filter:blur(var(--blur))}

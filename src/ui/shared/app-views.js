@@ -56,6 +56,7 @@
       $('#cb', up).onclick = () => $('#cf', up).click(); $('#cf', up).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); try { const r = await S.api.req('POST', '/api/cookies/upload', fd); A.config.cookies = true; say('success', 'Cookies saved', `${r.entries} entries stored privately for your session`); I.route(); } catch (x) { fail(x); } };
       $('#cd', up).onclick = async () => { try { await S.api.del('/api/cookies'); A.config.cookies = false; say('info', 'Cookies removed'); I.route(); } catch (x) { fail(x); } };
       b.append(row('Cookies file', A.config.cookies ? 'Your cookies.txt is stored privately for your session only. Its contents are never shown.' : 'Optional. Netscape format, up to 1 MB. Only for content you’re allowed to access.', up));
+      b.append(h(`<details class="errdet" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600;font-size:13px">How to get cookies.txt (3 steps)</summary><ol class="dim" style="margin:8px 0 0 18px;font-size:12.5px;line-height:1.6"><li>Open YouTube in a browser (Chrome / Kiwi / Firefox) and sign in.</li><li>Export cookies in Netscape format using a <b>Get cookies.txt LOCALLY</b> extension${A.config.native ? ' (or tap <b>Sign in to YouTube</b> above)' : ''}.</li><li>Tap <b>Upload cookies.txt</b> and select the saved file.</li></ol></details>`));
           },
     Storage: (b) => { if (A.config.native) return b.append(row('Where files are stored', `${A.config.free_h || '—'} free on this phone. Downloads live in the app’s own storage. Use Save to device to copy a file to your Downloads folder.`, h('<span class="badge">App storage</span>'))); if (!A.config.admin) return b.append(row('Where files are stored', A.config.retention_hours ? `Downloads are prepared on the server and deleted after ${A.config.retention_hours} hours. Use Save to device to keep them.` : 'Downloads are stored on the server.', h('<span class="badge">Server</span>'))); const c = h(`<div class="row"><input class="input" readonly value="${esc(A.config.download_dir || '')}" aria-label="Download folder"><button class="btn secondary">${icon('folder')}Change</button></div>`); $('button', c).onclick = changeDir; b.append(row('Download folder', `${A.config.free_h || '—'} free. ${A.config.local ? '' : 'Set on the server.'}`, c)); },
     Advanced: (b) => {
@@ -65,7 +66,7 @@
       const up = h(`<button class="btn secondary">${A.config.native ? 'Update yt-dlp (Nightly)' : 'Update yt-dlp'}</button>`); up.onclick = async () => { up.classList.add('loading'); try { const r = await S.api.post('/api/ytdlp/update'); S.modal.alert({ title: 'yt-dlp updated', msg: r.message, kind: 'success' }); } catch (x) { fail(x); } finally { up.classList.remove('loading'); } };
       b.append(row('Diagnostics', 'Checks yt-dlp, FFmpeg, Deno, folders and internet. “Test download” fetches a short public clip.', (() => { const w = h('<div class="row wrap"></div>'); w.append(c1, c2); return w; })()), row('Update yt-dlp', A.config.native ? 'Pulls the latest yt-dlp nightly build to bypass YouTube sign-in walls.' : 'Fixes most “download suddenly stopped working” problems. Restart StreamVault afterwards.', up));
       const u = h('<button class="btn secondary">Check yt-dlp version</button>'); u.onclick = async () => { u.classList.add('loading'); try { const r = await S.api.get('/api/ytdlp/version'); say(r.update_available ? 'warning' : 'success', 'yt-dlp', r.latest ? (r.update_available ? `Update available: ${r.installed} → ${r.latest}. Run: pip install -U yt-dlp` : `Up to date (${r.installed})`) : r.error); } catch (e) { fail(e); } finally { u.classList.remove('loading'); } }; b.append(row('yt-dlp version', `Installed: ${A.config.ytdlp || 'unknown'}`, u), row('FFmpeg', A.config.ffmpeg ? 'Found' : 'Not found on this server. Run 1_setup_windows.bat.', h(`<span class="badge ${A.config.ffmpeg ? 'ok' : 'err'}">${A.config.ffmpeg ? 'Installed' : 'Missing'}</span>`))); },
-    About: (b) => { b.append(h(aboutHTML())); }
+    About: (b) => { b.append(h(aboutHTML())); const ub = $('#sv-about-upd', b); if (ub) ub.onclick = async () => { ub.classList.add('loading'); try { const r = await S.api.post('/api/ytdlp/update'); say('success', 'Engine', r.message || 'Up to date'); } catch (e) { fail(e); } finally { ub.classList.remove('loading'); } }; }
   };
   const fmtA = [['mp3', 'MP3'], ['m4a', 'M4A'], ['original', 'Original audio']];
   views.settings = (v) => {
@@ -77,11 +78,39 @@
   };
   const aboutHTML = () => {
     const isMob = !!(A.config.native || document.body.classList.contains('device-mobile'));
-    const stack = A.config.native ? 'yt-dlp · FFmpeg · Android On-Device Engine' : S.env.electron ? 'yt-dlp · FFmpeg · FastAPI · Electron' : 'yt-dlp · FFmpeg · FastAPI';
+    const edition = A.config.native ? 'Mobile Edition' : S.env.electron ? 'Desktop Edition' : 'Web Edition';
+    const modeLabel = A.config.native ? '100% On-Device (Private)' : A.config.local ? 'Local Engine' : 'Server-Side Processing';
+    const storageLoc = A.config.native ? 'Downloads / StreamVault' : (A.config.download_dir || 'Server storage');
     const showKeys = !isMob && matchMedia('(pointer:fine)').matches;
-    return `<div class="list"><div class="row"><span class="logo-mark" style="width:36px;height:36px"></span><div><h2>StreamVault ${esc(A.config.version || '')}</h2><div class="dim">${stack}</div></div></div><div class="dim">Use StreamVault only for content you’re authorized to download. It doesn’t bypass DRM, paywalls or access controls.</div><div class="row wrap">${A.config.admin ? `<span class="badge ${A.config.ffmpeg ? 'ok' : 'err'}">FFmpeg ${A.config.ffmpeg ? 'found' : 'missing'}</span><span class="badge">yt-dlp ${esc(A.config.ytdlp || '—')}</span>` : '<span class="badge ok">Server-side processing</span>'}</div>${showKeys ? '<h3>Keyboard shortcuts</h3><div class="list" style="gap:6px"><div><span class="kbd">Ctrl</span> + <span class="kbd">K</span> focus link field</div><div><span class="kbd">Ctrl</span> + <span class="kbd">B</span> collapse sidebar</div><div><span class="kbd">Alt</span> + <span class="kbd">1</span>–<span class="kbd">9</span> switch section</div><div><span class="kbd">Esc</span> close menus and dialogs</div></div>' : ''}</div>`;
+    return `<div class="list" style="gap:14px">
+      <div class="row" style="gap:14px;align-items:center">
+        <span class="logo-mark" style="width:44px;height:44px;border-radius:12px;box-shadow:0 6px 20px color-mix(in srgb,var(--accent) 30%,transparent)"></span>
+        <div class="grow">
+          <div class="row wrap" style="gap:8px;align-items:center"><h2 style="margin:0">StreamVault</h2><span class="badge live">v${esc(A.config.version || '3.0.0')} · ${edition}</span></div>
+          <div class="dim" style="font-size:13px">Fast, private on-device media archiver</div>
+        </div>
+      </div>
+      <div class="list" style="gap:0;border:1px solid var(--border);border-radius:var(--radius);padding:4px 12px">
+        <div class="set-row" style="padding:10px 0"><div><div>Engine Status</div></div><div class="ctl row" style="gap:8px"><span class="badge ok">Ready</span>${A.config.native ? '<button type="button" class="btn sm secondary" id="sv-about-upd">Check for Engine Updates</button>' : ''}</div></div>
+        <div class="set-row" style="padding:10px 0"><div><div>Processing Mode</div></div><div class="ctl dim">${modeLabel}</div></div>
+        <div class="set-row" style="padding:10px 0;border-bottom:0"><div><div>Storage Location</div></div><div class="ctl dim tnum" style="overflow-wrap:anywhere">${esc(storageLoc)}</div></div>
+      </div>
+      <details class="errdet">
+        <summary style="cursor:pointer;font-weight:600;font-size:13px">Technical Details</summary>
+        <div class="row wrap" style="margin-top:10px;gap:8px">
+          ${A.config.admin ? `<span class="badge ${A.config.ffmpeg ? 'ok' : 'err'}">FFmpeg ${A.config.ffmpeg ? 'found' : 'missing'}</span><span class="badge">yt-dlp ${esc(A.config.ytdlp || '—')}</span>` : '<span class="badge ok">Server-side processing</span>'}
+          ${A.config.native ? '<span class="badge ok">QuickJS + Aria2c</span>' : ''}
+        </div>
+      </details>
+      ${showKeys ? '<h3>Keyboard shortcuts</h3><div class="list" style="gap:6px"><div><span class="kbd">Ctrl</span> + <span class="kbd">K</span> focus link field</div><div><span class="kbd">Ctrl</span> + <span class="kbd">B</span> collapse sidebar</div><div><span class="kbd">Alt</span> + <span class="kbd">1</span>–<span class="kbd">9</span> switch section</div><div><span class="kbd">Esc</span> close menus and dialogs</div></div>' : ''}
+      <div class="faint" style="font-size:12px">For personal &amp; authorized media only. Does not bypass DRM or paywalls.</div>
+    </div>`;
   };
-  views.about = (v) => { v.innerHTML = `<div class="view-head"><h1>About</h1></div><div class="card">${aboutHTML()}</div>`; };
+  views.about = (v) => {
+    v.innerHTML = `<div class="view-head"><h1>About</h1></div><div class="card">${aboutHTML()}</div>`;
+    const ub = $('#sv-about-upd', v);
+    if (ub) ub.onclick = async () => { ub.classList.add('loading'); try { const r = await S.api.post('/api/ytdlp/update'); say('success', 'Engine', r.message || 'Up to date'); } catch (e) { fail(e); } finally { ub.classList.remove('loading'); } };
+  };
 
   /* ----- theme studio ----- */
   let draft = null, editingId = null;
