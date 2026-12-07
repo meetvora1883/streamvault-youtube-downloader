@@ -4,6 +4,8 @@ import android.app.Application;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Environment;
@@ -11,6 +13,8 @@ import android.os.StatFs;
 import android.provider.MediaStore;
 
 import androidx.activity.result.ActivityResult;
+import androidx.browser.customtabs.CustomTabColorSchemeParams;
+import androidx.browser.customtabs.CustomTabsIntent;
 import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSArray;
@@ -41,8 +45,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
- * Runs the bundled yt-dlp (Python) and FFmpeg on the phone. The web UI calls these methods
- * through Capacitor; no network server is involved.
+ * Runs the bundled yt-dlp (Python), FFmpeg, QuickJS, and Aria2c on the phone.
+ * No network server is involved.
  */
 @CapacitorPlugin(name = "StudioEngine")
 public class StudioEngine extends Plugin {
@@ -67,21 +71,19 @@ public class StudioEngine extends Plugin {
         return new File(getContext().getFilesDir(), "cookies.txt");
     }
 
-    private static String message(Exception e) {
+    private static String message(Throwable e) {
         StringBuilder sb = new StringBuilder();
         String m = e.getMessage();
         if (m != null && !m.isEmpty()) sb.append(m);
-        if (e instanceof YoutubeDLException) {
-            Throwable c = e.getCause();
-            if (c != null && c.getMessage() != null && !c.getMessage().isEmpty()) {
-                sb.append("\n").append(c.getMessage());
-            }
+        Throwable c = e.getCause();
+        if (c != null && c.getMessage() != null && !c.getMessage().isEmpty() && !sb.toString().contains(c.getMessage())) {
+            sb.append("\n").append(c.getMessage());
         }
         String out = sb.toString().trim();
         return out.isEmpty() ? e.getClass().getSimpleName() : out;
     }
 
-    /** Turns ["-f","best","--no-playlist"] into yt-dlp options (an option followed by a non-option is its value). */
+    /** Turns ["-f","best","--no-playlist"] into yt-dlp options. */
     private static void addArgs(YoutubeDLRequest req, JSArray args) throws Exception {
         List<String> list = new ArrayList<>();
         if (args != null) for (int i = 0; i < args.length(); i++) list.add(args.getString(i));
@@ -100,7 +102,29 @@ public class StudioEngine extends Plugin {
         if (id == null) return;
         try {
             YoutubeDL.getInstance().destroyProcessById(id);
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private String currentVersion(Application app) {
+        try {
+            String v = YoutubeDL.getInstance().version(app);
+            return (v != null && !v.isEmpty()) ? v : "bundled";
+        } catch (Throwable ignored) {
+            return "bundled";
+        }
+    }
+
+    /** Attempts Nightly update first, falling back to Stable if GitHub Nightly is unreachable/rate-limited. */
+    private YoutubeDL.UpdateStatus performEngineUpdate(Application app) throws Exception {
+        try {
+            return YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._NIGHTLY);
+        } catch (Throwable nightlyErr) {
+            try {
+                return YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._STABLE);
+            } catch (Throwable stableErr) {
+                throw new Exception("Nightly update failed (" + message(nightlyErr) + "); Stable failed (" + message(stableErr) + ")");
+            }
         }
     }
 
@@ -109,21 +133,23 @@ public class StudioEngine extends Plugin {
         pool.execute(() -> {
             engineLock.writeLock().lock();
             try {
+                Application app = (Application) getContext().getApplicationContext();
                 if (!ready) {
-                    Application app = (Application) getContext().getApplicationContext();
                     YoutubeDL.getInstance().init(app);
                     FFmpeg.getInstance().init(app);
-                    try { Aria2c.getInstance().init(app); } catch (Exception ignored) {}
+                    try { Aria2c.getInstance().init(app); } catch (Throwable ignored) {}
 
                     android.content.SharedPreferences prefs = getContext()
                             .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE);
                     long lastUpdate = prefs.getLong("last_ytdlp_update", 0L);
                     long now = System.currentTimeMillis();
-                    if (lastUpdate == 0L || (now - lastUpdate) > 24L * 60L * 60L * 1000L) {
+                    if (lastUpdate == 0L || (now - lastUpdate) > 12L * 60L * 60L * 1000L) {
                         try {
-                            YoutubeDL.getInstance().updateYoutubeDL(app, YoutubeDL.UpdateChannel._NIGHTLY);
+                            performEngineUpdate(app);
                             prefs.edit().putLong("last_ytdlp_update", now).apply();
-                        } catch (Exception ignored) {}
+                        } catch (Throwable ignored) {
+                            // Will retry explicitly with surfaced error if extraction hits outdated yt-dlp
+                        }
                     }
                     ready = true;
                 }
@@ -131,8 +157,9 @@ public class StudioEngine extends Plugin {
                 r.put("downloadDir", downloadDir().getAbsolutePath());
                 r.put("cookies", cookieFile().exists());
                 r.put("cookiesPath", cookieFile().getAbsolutePath());
+                r.put("ytdlpVersion", currentVersion(app));
                 call.resolve(r);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.reject(message(e));
             } finally {
                 engineLock.writeLock().unlock();
@@ -154,7 +181,7 @@ public class StudioEngine extends Plugin {
                 JSObject o = new JSObject();
                 o.put("json", res.getOut());
                 call.resolve(o);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.reject(message(e));
             } finally {
                 engineLock.readLock().unlock();
@@ -184,7 +211,7 @@ public class StudioEngine extends Plugin {
                 JSObject o = new JSObject();
                 o.put("out", res.getOut());
                 call.resolve(o);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.reject(message(e));
             } finally {
                 engineLock.readLock().unlock();
@@ -211,7 +238,6 @@ public class StudioEngine extends Plugin {
         }
     }
 
-    /** Only files inside the app's own download folder may be touched. */
     private File inside(String path) throws Exception {
         File f = new File(path).getCanonicalFile();
         String root = downloadDir().getCanonicalPath() + File.separator;
@@ -309,6 +335,48 @@ public class StudioEngine extends Plugin {
     }
 
     @PluginMethod
+    public void openYouTubeApp(PluginCall call) {
+        try {
+            PackageManager pm = getContext().getPackageManager();
+            String[] pkgs = new String[]{"com.google.android.youtube", "com.google.android.apps.youtube.music"};
+            for (String pkg : pkgs) {
+                Intent launch = pm.getLaunchIntentForPackage(pkg);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(launch);
+                    JSObject r = new JSObject();
+                    r.put("launched", pkg);
+                    call.resolve(r);
+                    return;
+                }
+            }
+            openYouTubeCustomTab(call);
+        } catch (Exception e) {
+            call.reject("Could not open YouTube app: " + message(e));
+        }
+    }
+
+    @PluginMethod
+    public void openYouTubeCustomTab(PluginCall call) {
+        try {
+            CustomTabColorSchemeParams colors = new CustomTabColorSchemeParams.Builder()
+                    .setToolbarColor(Color.parseColor("#070A10"))
+                    .build();
+            CustomTabsIntent customTabs = new CustomTabsIntent.Builder()
+                    .setDefaultColorSchemeParams(colors)
+                    .setShowTitle(true)
+                    .build();
+            customTabs.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            customTabs.launchUrl(getContext(), Uri.parse("https://m.youtube.com"));
+            JSObject r = new JSObject();
+            r.put("launched", "custom_tab");
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject("Could not open browser tab: " + message(e));
+        }
+    }
+
+    @PluginMethod
     public void updateEngine(PluginCall call) {
         updateYtdlp(call);
     }
@@ -323,16 +391,21 @@ public class StudioEngine extends Plugin {
             engineLock.writeLock().lock();
             try {
                 Application app = (Application) getContext().getApplicationContext();
-                YoutubeDL.UpdateStatus status = YoutubeDL.getInstance()
-                        .updateYoutubeDL(app, YoutubeDL.UpdateChannel._NIGHTLY);
+                if (!ready) {
+                    YoutubeDL.getInstance().init(app);
+                    FFmpeg.getInstance().init(app);
+                    ready = true;
+                }
+                YoutubeDL.UpdateStatus status = performEngineUpdate(app);
                 getContext()
                         .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
                         .edit().putLong("last_ytdlp_update", System.currentTimeMillis()).apply();
                 JSObject o = new JSObject();
                 o.put("status", status != null ? status.name() : "DONE");
                 o.put("updated", status == YoutubeDL.UpdateStatus.DONE);
+                o.put("version", currentVersion(app));
                 call.resolve(o);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 call.reject(message(e));
             } finally {
                 engineLock.writeLock().unlock();
@@ -372,7 +445,6 @@ public class StudioEngine extends Plugin {
         return "application/octet-stream";
     }
 
-    /** Copies a finished file into the public Downloads/StreamVault folder and triggers MediaScanner. */
     @PluginMethod
     public void saveToDownloads(final PluginCall call) {
         pool.execute(() -> {

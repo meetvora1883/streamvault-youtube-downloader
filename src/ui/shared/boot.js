@@ -53,8 +53,14 @@
   }
 
   function boot() {
+    const isMobApp = !!(S.env.capacitor || (S.native && S.native.active));
     setDevice(); addEventListener('resize', S.debounce(setDevice, 120));
-    I.buildNav(); I.buildSide();
+    I.buildNav();
+    if (isMobApp) {
+      ['#nav', '#side', '#rz', '#titlebar'].forEach((sel) => { const el = $(sel); if (el) el.remove(); });
+    } else {
+      I.buildSide();
+    }
     if (S.env.electron) {
       const t = $('#titlebar'); t.hidden = false; document.body.classList.add('has-titlebar');
       const ic = { minimize: 'min', maximize: 'max', close: 'x' }; $$('[data-win]', t).forEach((b) => { b.innerHTML = icon(ic[b.dataset.win]); b.onclick = () => window.studioNative.windowControl(b.dataset.win); });
@@ -66,12 +72,14 @@
     S.ws.onStatus((v) => I.setOnline(v));
     document.addEventListener('visibilitychange', () => { if (!document.hidden) recover(); });
     addEventListener('online', recover); addEventListener('pageshow', (e) => e.persisted && recover());
-    document.addEventListener('keydown', (e) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); const u = $('#u'); if (u) u.focus(); else I.go('video'); }
-      else if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); I.toggleNav(); }
-      else if (e.altKey && /^[1-9]$/.test(e.key)) { const a = $$('#nav a')[+e.key - 1]; if (a) { e.preventDefault(); location.hash = a.dataset.r; } }
-    });
+    if (!isMobApp) {
+      document.addEventListener('keydown', (e) => {
+        const mod = e.ctrlKey || e.metaKey;
+        if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); const u = $('#u'); if (u) u.focus(); else I.go('video'); }
+        else if (mod && e.key.toLowerCase() === 'b') { e.preventDefault(); I.toggleNav(); }
+        else if (e.altKey && /^[1-9]$/.test(e.key)) { const a = $$('#nav a')[+e.key - 1]; if (a) { e.preventDefault(); location.hash = a.dataset.r; } }
+      });
+    }
     I.route(); start();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();

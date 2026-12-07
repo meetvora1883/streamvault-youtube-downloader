@@ -33,6 +33,7 @@
     const raw = extractYtdlpError(msg);
     const t = String(msg || '').toLowerCase();
     const table = [
+      ['new_player_ytcfg', 'YouTube player parser mismatch. Tap Update yt-dlp in Settings or retry.'],
       ['unsupported url', 'This link isn’t supported.'],
       ['private video', 'This video is private. Upload cookies.txt for an account that can view it.'],
       ['sign in', 'Sign-in is required. Upload cookies.txt in Settings.'],
@@ -125,18 +126,18 @@
     if (forInfo) a.push('--retries', '2');
     if (settings.proxy) a.push('--proxy', settings.proxy);
     if (engine.cookies) {
-      a.push('--cookies', engine.cookiesPath, '--extractor-args', 'youtube:skip=hls,translated_subs');
+      a.push('--cookies', engine.cookiesPath, '--extractor-args', 'youtube:player_client=web,mweb;skip=hls,translated_subs');
     } else if (fallback) {
-      a.push('--extractor-args', 'youtube:player_client=web,mweb;skip=hls,translated_subs');
+      a.push('--extractor-args', 'youtube:player_client=ios,mweb,android;skip=hls,translated_subs');
     } else {
-      a.push('--extractor-args', 'youtube:player_client=tv_embedded,android_vr,mweb;skip=hls,translated_subs');
+      a.push('--extractor-args', 'youtube:player_client=android_vr,ios,android;skip=hls,translated_subs');
     }
     return a;
   }
   function buildArgs(t, dir, opts = {}) {
     const s = settings;
     const fmtSel = opts.fallback ? 'bestvideo[height<=1080]+bestaudio/best[height<=1080]/best' : selector(t);
-    const a = [...netArgs(false, !!opts.fallback), '-f', fmtSel, '-o', `${dir}/${s.output_template}`, '--newline', '--no-mtime', '--retries', String(s.retries), '--fragment-retries', String(s.retries), '--print', 'after_move:filepath', '--no-simulate'];
+    const a = [...netArgs(false, !!opts.fallback), '-f', fmtSel, '-o', `${dir}/${s.output_template}`, '--progress', '--newline', '--no-mtime', '--retries', String(s.retries), '--fragment-retries', String(s.retries), '--print', 'after_move:filepath', '--no-simulate'];
     if (!(t.playlist && s.playlist)) a.push('--no-playlist');
     const container = t.container || s.container;
     const audioFmt = t.audio_format || s.audio_format;
@@ -176,8 +177,13 @@
           if (!engineUpdated && /(new_player_ytcfg|unboundlocalerror)/i.test(rawMsg)) {
             engineUpdated = true;
             set(t, { status: 'FETCHING INFO', error: 'Updating download engine…' });
-            S.toast && S.toast.show({ type: 'info', title: 'Updating engine', msg: 'Updating yt-dlp nightly to fix YouTube extraction…' });
-            try { await (plugin.updateEngine ? plugin.updateEngine() : plugin.updateYtdlp()); } catch {}
+            S.toast && S.toast.show({ type: 'info', title: 'Updating engine', msg: 'Updating yt-dlp to fix YouTube extraction…' });
+            try {
+              const upd = await (plugin.updateEngine ? plugin.updateEngine() : plugin.updateYtdlp());
+              if (upd && upd.version) engine.ytdlp = upd.version;
+            } catch {
+              fallback = true;
+            }
             a--;
             continue;
           }
@@ -216,15 +222,29 @@
       if (ctl.stop) set(t, { status: 'STOPPED', ...clear }); else if (ctl.pause) { if (t.status !== 'QUEUED') set(t, { status: 'PAUSED', ...clear }); } else set(t, { status: 'ERROR', error: friendly(raw), detail: raw.slice(-900), ...clear });
     } finally { delete ctls[t.id]; saveTasks(); sv('tasks', tasks); pump(); }
   }
+  const streamState = {};
   if (plugin.addListener) plugin.addListener('progress', (p) => {
-    const t = tasks.find((x) => x.id === p.id); if (!t || t.status === 'PAUSED' || t.status === 'STOPPED') return; const line = p.line || '';
-    if (/\[Merger\]/.test(line)) return set(t, { status: 'MERGING', speed_h: null, eta_h: null });
-    if (/\[(ExtractAudio|EmbedThumbnail|Metadata|ThumbnailsConvertor|EmbedSubtitle|FixupM4a)\]/.test(line)) return set(t, { status: 'EMBEDDING METADATA', speed_h: null, eta_h: null });
-    if (p.percent == null || p.percent < 0) return;
+    const t = tasks.find((x) => x.id === p.id); if (!t || t.status === 'PAUSED' || t.status === 'STOPPED') return; const line = String(p.line || '');
+    if (/\[Merger\]/.test(line)) { delete streamState[t.id]; return set(t, { status: 'MERGING', speed_h: null, eta_h: null }); }
+    if (/\[(ExtractAudio|EmbedThumbnail|Metadata|ThumbnailsConvertor|EmbedSubtitle|FixupM4a)\]/.test(line)) { delete streamState[t.id]; return set(t, { status: 'EMBEDDING METADATA', speed_h: null, eta_h: null }); }
+    const pm = /(\d+(?:\.\d+)?)%/.exec(line);
+    const rawPct = (p.percent != null && p.percent >= 0) ? Number(p.percent) : (pm ? parseFloat(pm[1]) : -1);
+    if (rawPct < 0) return;
+    const st = streamState[t.id] || (streamState[t.id] = { baseDone: 0, curTotal: 0 });
     const sz = /of\s+~?\s*([\d.]+)\s*([KMG]i?B)/i.exec(line), sp = /at\s+([\d.]+)\s*([KMG]i?B)\/s/i.exec(line);
-    const total = Math.max(t.expected_bytes || 0, sz ? toBytes(sz[1], sz[2]) : (t.total || 0));
-    const done = total ? Math.round(total * p.percent / 100) : null, speed = sp ? toBytes(sp[1], sp[2]) : null;
-    set(t, { status: 'DOWNLOADING', stage: t.mode === 'audio' ? 'Downloading Audio' : 'Downloading Media', percent: Math.round(p.percent * 10) / 10, total, total_h: total ? S.fmtBytes(total) : null, downloaded: done, downloaded_h: done != null ? S.fmtBytes(done) : null, speed, speed_h: speed ? S.fmtBytes(speed) + '/s' : null, eta: p.eta, eta_h: eta(p.eta) }, false);
+    const etaM = /ETA\s+(?:(\d+):)?(\d{1,2}):(\d{2})/i.exec(line);
+    const streamTot = sz ? toBytes(sz[1], sz[2]) : (st.curTotal || t.expected_bytes || 0);
+    if (st.curTotal > 0 && streamTot > 0 && Math.abs(streamTot - st.curTotal) > 1048576 && rawPct < 25) {
+      st.baseDone += st.curTotal;
+    }
+    if (streamTot > 0) st.curTotal = streamTot;
+    const curDone = streamTot ? Math.round(streamTot * Math.min(100, rawPct) / 100) : 0;
+    const done = st.baseDone + curDone;
+    const total = Math.max(t.expected_bytes || 0, st.baseDone + streamTot, done);
+    const pct = total > 0 ? Math.min(99.9, Math.round((done / total) * 1000) / 10) : Math.round(rawPct * 10) / 10;
+    const speed = sp ? toBytes(sp[1], sp[2]) : null;
+    const parsedEta = (p.eta != null && p.eta >= 0) ? p.eta : (etaM ? ((+(etaM[1] || 0)) * 3600 + (+etaM[2]) * 60 + (+etaM[3])) : null);
+    set(t, { status: 'DOWNLOADING', stage: t.mode === 'audio' ? 'Downloading Audio' : 'Downloading Media', percent: pct, total, total_h: total ? S.fmtBytes(total) : null, downloaded: done, downloaded_h: S.fmtBytes(done), speed, speed_h: speed ? S.fmtBytes(speed) + '/s' : null, eta: parsedEta, eta_h: eta(parsedEta) }, false);
   });
 
   /* ---------- API surface ---------- */
@@ -241,7 +261,7 @@
   };
   async function config() {
     let free = null; try { free = (await plugin.storageInfo()).free; } catch { }
-    return { version: '3.0.0', ffmpeg: true, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, download_dir: engine.downloadDir, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
+    return { version: '3.2.0', ffmpeg: true, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, download_dir: engine.downloadDir, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
   }
   async function info(url) {
     url = validateUrl(url);
@@ -253,11 +273,15 @@
     catch (e) {
       const raw = String(e && e.message || e || '');
       if (/(new_player_ytcfg|unboundlocalerror)/i.test(raw)) {
-        S.toast && S.toast.show({ type: 'info', title: 'Updating engine', msg: 'Updating yt-dlp nightly to fix YouTube extraction…' });
+        S.toast && S.toast.show({ type: 'info', title: 'Updating engine', msg: 'Updating yt-dlp to fix YouTube extraction…' });
         try {
-          await (plugin.updateEngine ? plugin.updateEngine() : plugin.updateYtdlp());
+          const upd = await (plugin.updateEngine ? plugin.updateEngine() : plugin.updateYtdlp());
+          if (upd && upd.version) engine.ytdlp = upd.version;
           r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, false)] });
-        } catch (e2) { throw E(friendly(e2 && e2.message || e2), 502); }
+        } catch {
+          try { r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] }); }
+          catch (e2) { throw E(friendly(e2 && e2.message || e2), 502); }
+        }
       } else if (!engine.cookies && /(403|sabr|sign in|bot)/i.test(raw)) {
         try { r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] }); }
         catch (e2) { throw E(friendly(e2 && e2.message || e2), 502); }
@@ -302,8 +326,12 @@
   const hist = (id) => { const h = history.find((x) => x.id === id); if (!h) throw E('File not found', 404); return h; };
 
   N.snapshot = () => tasks.map(view);
-  N.init = async () => { const r = await plugin.init(); engine = { ...engine, downloadDir: r.downloadDir, cookies: !!r.cookies, cookiesPath: r.cookiesPath }; pump(); return r; };
+  N.init = async () => { const r = await plugin.init(); engine = { ...engine, downloadDir: r.downloadDir, cookies: !!r.cookies, cookiesPath: r.cookiesPath, ytdlp: r.ytdlpVersion || engine.ytdlp }; pump(); return r; };
   N.save = async (id) => { const h = hist(id); try { const r = await plugin.saveToDownloads({ path: h.filepath }); S.toast.show({ type: 'success', title: 'Saved to your phone', msg: r.location || 'Downloads/StreamVault' }); } catch (e) { S.toast.show({ type: 'error', title: 'Couldn’t save the file', msg: e.message }); } };
+  N.open = async (id) => { const t = tasks.find((x) => x.id === id) || history.find((x) => x.id === id); if (!t || !t.filepath) throw E('File not found', 404); await plugin.openFile({ path: t.filepath }); };
+  N.share = async (id) => { const t = tasks.find((x) => x.id === id) || history.find((x) => x.id === id); if (!t || !t.filepath) throw E('File not found', 404); await plugin.shareFile({ path: t.filepath, title: t.title || 'StreamVault Media' }); };
+  N.openYouTubeApp = async () => { if (plugin.openYouTubeApp) return plugin.openYouTubeApp(); };
+  N.openYouTubeCustomTab = async () => { if (plugin.openYouTubeCustomTab) return plugin.openYouTubeCustomTab(); };
   N.fileUrl = (id) => cap.convertFileSrc(hist(id).filepath);
   N.handle = async (method, full, body) => {
     const [p, qs] = full.split('?'); const q = new URLSearchParams(qs || ''); let m;
@@ -341,7 +369,8 @@
     }
     if (method === 'POST' && p === '/api/ytdlp/update') {
       const r = await plugin.updateYtdlp();
-      return { message: r.updated ? 'yt-dlp updated to latest nightly build.' : 'yt-dlp is already up to date.', status: r.status };
+      if (r.version) engine.ytdlp = r.version;
+      return { message: r.updated ? `yt-dlp updated to ${r.version || 'latest build'}.` : `yt-dlp is up to date (${r.version || engine.ytdlp}).`, status: r.status, version: r.version || engine.ytdlp };
     }
     if (method === 'GET' && p === '/api/ytdlp/version') return { installed: engine.ytdlp, latest: null, error: 'yt-dlp is bundled and can be updated via Update yt-dlp (Nightly).' };
     throw E('Not available in the app', 404);

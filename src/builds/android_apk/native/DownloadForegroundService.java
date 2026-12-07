@@ -265,7 +265,6 @@ public class DownloadForegroundService extends Service {
                     completedCountSession++;
                     completedBytesSession += Math.max(0, merged.total);
                 }
-                ThumbnailProcessor.clearThumbnailCache(this, merged.id);
             }
         }
 
@@ -282,6 +281,9 @@ public class DownloadForegroundService extends Service {
                 startFgCompat(nid, n);
             } else if (nm != null) {
                 nm.notify(nid, n);
+            }
+            if (!snap.isOngoing()) {
+                ThumbnailProcessor.clearThumbnailCache(this, snap.id);
             }
             updateSummaryNotification();
             checkStopForeground();
@@ -520,7 +522,7 @@ public class DownloadForegroundService extends Service {
             case "FETCHING INFO":
                 return "Fetching media info…";
             case "COMPLETED":
-                return "Completed • " + fmtBytes(t.total) + " • Downloads/StreamVault";
+                return "Completed • " + fmtBytes(t.total);
             case "ERROR":
                 return "Failed: " + (t.error != null && !t.error.isEmpty() ? t.error : "Check link & retry");
             default:

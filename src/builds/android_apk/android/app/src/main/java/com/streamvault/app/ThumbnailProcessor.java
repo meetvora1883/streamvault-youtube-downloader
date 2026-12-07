@@ -76,27 +76,38 @@ public final class ThumbnailProcessor {
         }
 
         if (thumbUrl != null && thumbUrl.startsWith("http")) {
-            HttpURLConnection conn = null;
-            try {
-                conn = (HttpURLConnection) new URL(thumbUrl).openConnection();
-                conn.setConnectTimeout(4000);
-                conn.setReadTimeout(5000);
-                conn.setInstanceFollowRedirects(true);
-                if (conn.getResponseCode() == 200) {
-                    try (InputStream is = conn.getInputStream()) {
-                        Bitmap b = BitmapFactory.decodeStream(is);
-                        if (b != null) {
-                            try (FileOutputStream fos = new FileOutputStream(diskFile)) {
-                                b.compress(Bitmap.CompressFormat.JPEG, 88, fos);
-                            } catch (Exception ignored) {}
-                            MEM_CACHE.put(taskId, b);
-                            return b;
+            java.util.List<String> candidates = new java.util.ArrayList<>();
+            candidates.add(thumbUrl);
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("/vi(?:_webp)?/([A-Za-z0-9_-]{11})/").matcher(thumbUrl);
+            if (m.find()) {
+                String vid = m.group(1);
+                candidates.add("https://i.ytimg.com/vi/" + vid + "/hqdefault.jpg");
+                candidates.add("https://i.ytimg.com/vi/" + vid + "/mqdefault.jpg");
+            }
+            for (String candUrl : candidates) {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(candUrl).openConnection();
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36");
+                    conn.setConnectTimeout(5000);
+                    conn.setReadTimeout(6000);
+                    conn.setInstanceFollowRedirects(true);
+                    if (conn.getResponseCode() == 200) {
+                        try (InputStream is = conn.getInputStream()) {
+                            Bitmap b = BitmapFactory.decodeStream(is);
+                            if (b != null) {
+                                try (FileOutputStream fos = new FileOutputStream(diskFile)) {
+                                    b.compress(Bitmap.CompressFormat.JPEG, 88, fos);
+                                } catch (Exception ignored) {}
+                                MEM_CACHE.put(taskId, b);
+                                return b;
+                            }
                         }
                     }
+                } catch (Exception ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
                 }
-            } catch (Exception ignored) {
-            } finally {
-                if (conn != null) conn.disconnect();
             }
         }
         return createFallbackArtwork(240, 160);

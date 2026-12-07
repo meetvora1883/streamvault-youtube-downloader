@@ -210,8 +210,12 @@
     return (t.container || 'MP4').toUpperCase();
   }
 
+  const lastNotifSig = {};
   function syncTaskNotification(t) {
     if (!SVNotif || !SVNotif.updateTaskNotification || !t || !t.id) return;
+    const sig = [t.status, Math.round(t.percent || 0), t.downloaded || 0, t.filepath || ''].join('|');
+    if (lastNotifSig[t.id] === sig) return;
+    lastNotifSig[t.id] = sig;
     SVNotif.updateTaskNotification({
       id: t.id,
       title: t.title || t.url || 'StreamVault Download',

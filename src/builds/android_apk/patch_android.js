@@ -129,6 +129,9 @@ edit(path.join(appDir, 'build.gradle'), (s) => {
   if (!s.includes('androidx.work:work-runtime')) {
     s = s.replace(/dependencies\s*\{/, (m) => `${m}\n    implementation "androidx.work:work-runtime:2.9.0"`);
   }
+  if (!s.includes('androidx.browser:browser')) {
+    s = s.replace(/dependencies\s*\{/, (m) => `${m}\n    implementation "androidx.browser:browser:1.8.0"`);
+  }
   return s;
 });
 
@@ -157,6 +160,14 @@ edit(manifestPath, (s) => {
     if (!s.includes(p)) {
       s = s.replace('<application', `<uses-permission android:name="${p}" />\n\n    <application`);
     }
+  }
+  if (!s.includes('com.google.android.youtube')) {
+    const queries =
+      `    <queries>\n` +
+      `        <package android:name="com.google.android.youtube" />\n` +
+      `        <package android:name="com.google.android.apps.youtube.music" />\n` +
+      `    </queries>\n\n    <application`;
+    s = s.replace('<application', queries);
   }
   if (!s.includes('android:extractNativeLibs')) {
     s = s.replace('<application', '<application\n        android:extractNativeLibs="true"');

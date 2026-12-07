@@ -46,7 +46,10 @@
     if (t.status === 'PAUSED') ctl += btn('resume', 'play', 'Resume', 'success');
     if (!['COMPLETED', 'STOPPED', 'ERROR'].includes(t.status)) ctl += btn('stop', 'stop', 'Stop', 'danger');
     if (['ERROR', 'STOPPED'].includes(t.status)) ctl += btn('retry', 'retry', 'Retry');
-    if (t.status === 'COMPLETED') ctl += A.config.local ? `<button class="btn sm secondary" data-a="open" aria-label="Show in folder">${icon('folder')}Show in folder</button>` : `<button class="btn sm primary" data-a="save" aria-label="Save to device">${icon('save')}Save to device</button>`;
+    if (t.status === 'COMPLETED') ctl += A.config.native ? `<button class="btn sm primary" data-a="open-native" aria-label="Open">${icon('play')}Open</button><button class="btn sm secondary" data-a="share-native" aria-label="Share">${icon('share')}Share</button>` : (A.config.local ? `<button class="btn sm secondary" data-a="open" aria-label="Show in folder">${icon('folder')}Show in folder</button>` : `<button class="btn sm primary" data-a="save" aria-label="Save to device">${icon('save')}Save to device</button>`);
+    if (t.status === 'ERROR' && A.config.native && /(sign in|bot|age-restricted|cookies)/i.test((t.error || '') + ' ' + (t.detail || ''))) {
+      ctl += `<button class="btn sm primary" data-a="ytlogin">Sign in to YouTube</button>`;
+    }
     if (S.mobile && !['COMPLETED', 'STOPPED', 'ERROR'].includes(t.status)) {
       const muted = !!(S.mobile.prefs?.mutedTasks?.[t.id]);
       ctl += `<button class="btn icon sm ghost" data-a="mute" data-tip="${muted ? 'Unmute alerts' : 'Mute alerts'}" aria-label="${muted ? 'Unmute alerts' : 'Mute alerts'}">${muted ? '🔕' : '🔔'}</button>`;
@@ -124,6 +127,13 @@
     const b = e.target.closest('.task [data-a]'); if (!b) return; const id = b.closest('.task').dataset.id; const a = b.dataset.a;
     try {
       if (a === 'mute' && S.mobile) { const m = S.mobile.toggleMuteTask(id); b.textContent = m ? '🔕' : '🔔'; return; }
+      if (a === 'open-native' && S.native) return await S.native.open(id);
+      if (a === 'share-native' && S.native) return await S.native.share(id);
+      if (a === 'ytlogin') {
+        const r = await S.api.post('/api/cookies/youtube-login');
+        if (r && r.cookies) { A.config.cookies = true; say('success', 'YouTube signed in', 'Retrying download…'); await S.api.post(`/api/task/${id}/retry`); }
+        return;
+      }
       if (a === 'save') return S.browserStudio.saveCopy(id);
       if (a === 'open') return await S.api.post(`/api/library/${id}/open`);
       if (a === 'remove') await S.api.del('/api/task/' + id); else await S.api.post(`/api/task/${id}/${a}`);
@@ -286,7 +296,7 @@
     const acts = $('.acts', el); const add = (ic, tip, fn, cls = '') => { const b = h(`<button class="btn icon sm ${cls}" data-tip="${tip}" aria-label="${tip}">${icon(ic)}</button>`); b.onclick = fn; acts.append(b); return b; };
     add('info', 'Details', () => details(i));
     if (library && i.exists !== false) add('play', 'Preview', () => S.browserStudio.preview(i));
-    if (i.exists !== false) { add('save', 'Save to device', () => S.browserStudio.saveCopy(i.id), 'save-copy'); if (S.env.electron || A.config.local) add('folder', 'Open folder', async () => { try { S.env.electron ? await window.studioNative.showItem(i.filepath) : await S.api.post(`/api/library/${i.id}/open`); } catch (e) { fail(e); } }); if (i.filepath) add('copy', 'Copy file path', () => S.copy(i.filepath)); }
+    if (i.exists !== false) { if (A.config.native && S.native) { add('play', 'Open', () => S.native.open(i.id).catch(fail)); add('share', 'Share', () => S.native.share(i.id).catch(fail)); } else { add('save', 'Save to device', () => S.browserStudio.saveCopy(i.id), 'save-copy'); } if (S.env.electron || A.config.local) add('folder', 'Open folder', async () => { try { S.env.electron ? await window.studioNative.showItem(i.filepath) : await S.api.post(`/api/library/${i.id}/open`); } catch (e) { fail(e); } }); if (i.filepath && !A.config.native) add('copy', 'Copy file path', () => S.copy(i.filepath)); }
     add('retry', 'Re-download', async () => { try { const r = await S.api.post('/api/download', { url: i.url, mode: i.mode || 'video', title: i.title, channel: i.channel, thumbnail: i.thumbnail }); say(r.duplicate ? 'info' : 'started', r.duplicate ? 'Already in the queue' : 'Download started', i.title); } catch (e) { fail(e); } });
     add('trash', library ? 'Delete file' : 'Remove from history', async () => {
       const ok = await S.modal.confirm({ title: library ? 'Delete this file?' : 'Remove from history?', msg: library ? `“${i.title}” will be permanently deleted from the download folder.` : 'The file stays on disk; only the history entry is removed.', confirmLabel: library ? 'Delete file' : 'Remove', danger: true }); if (!ok) return;

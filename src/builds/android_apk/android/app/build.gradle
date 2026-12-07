@@ -10,7 +10,7 @@ android {
         applicationId "com.streamvault.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 29943788
+        versionCode 29943836
         versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -34,6 +34,7 @@ repositories {
 }
 
 dependencies {
+    implementation "androidx.browser:browser:1.8.0"
     implementation "io.github.junkfood02.youtubedl-android:aria2c:0.18.1"
     implementation "androidx.work:work-runtime:2.9.0"
     implementation "io.github.junkfood02.youtubedl-android:library:0.18.1"

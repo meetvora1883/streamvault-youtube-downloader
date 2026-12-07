@@ -228,7 +228,15 @@ def fetch_info(url: str, s: dict) -> dict:
         with yt.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
     except Exception as e:
-        raise DownloadFailed(str(e), opts["logger"].lines) from e
+        if "new_player_ytcfg" in str(e).lower():
+            opts["extractor_args"] = {"youtube": {"player_skip": ["webpage", "configs"], "skip": ["hls", "translated_subs"]}}
+            try:
+                with yt.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+            except Exception as e2:
+                raise DownloadFailed(str(e2), opts["logger"].lines) from e2
+        else:
+            raise DownloadFailed(str(e), opts["logger"].lines) from e
     is_pl = info.get("_type") == "playlist"
     first = info if not is_pl else next(iter(info.get("entries") or []), {}) or {}
     dur = info.get("duration") or first.get("duration")
