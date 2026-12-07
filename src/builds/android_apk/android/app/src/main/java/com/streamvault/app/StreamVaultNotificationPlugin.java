@@ -112,6 +112,26 @@ public class StreamVaultNotificationPlugin extends Plugin {
         }
     }
 
+    public static void dispatchNativeTaskUpdate(JSONObject task) {
+        StreamVaultNotificationPlugin p = instanceRef != null ? instanceRef.get() : null;
+        if (p != null && task != null) {
+            try {
+                JSObject o = JSObject.fromJSONObject(task);
+                p.notifyListeners("nativeTaskUpdate", o);
+            } catch (Exception ignored) {}
+        }
+    }
+
+    public static void dispatchDevLog(JSONObject entry) {
+        StreamVaultNotificationPlugin p = instanceRef != null ? instanceRef.get() : null;
+        if (p != null && entry != null) {
+            try {
+                JSObject o = JSObject.fromJSONObject(entry);
+                p.notifyListeners("devLog", o);
+            } catch (Exception ignored) {}
+        }
+    }
+
     @PluginMethod
     public void requestNotificationPermission(PluginCall call) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {

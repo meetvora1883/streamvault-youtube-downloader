@@ -5,6 +5,8 @@ import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -25,9 +27,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Auto-capturing Google Sign-In WebView for YouTube.
- * Strips "; wv)" from the User-Agent so Google Sign-In works cleanly and
- * auto-saves Netscape cookies.txt once authenticated YouTube cookies appear.
+ * Auto-capturing Google Sign-In WebView for YouTube with a 1.5s periodic SPA cookie watcher
+ * and a high-contrast bottom status/save bar.
  */
 public class YouTubeLoginActivity extends Activity {
     public static final String EXTRA_SUCCESS = "cookies_saved";
@@ -36,8 +37,25 @@ public class YouTubeLoginActivity extends Activity {
 
     private WebView webView;
     private ProgressBar progressBar;
-    private TextView subtitleView;
+    private TextView bottomStatusView;
+    private final Handler watcherHandler = new Handler(Looper.getMainLooper());
     private boolean finishedSaving = false;
+
+    private final Runnable cookieWatcher = new Runnable() {
+        @Override
+        public void run() {
+            if (finishedSaving) return;
+            if (hasAuthenticatedYouTubeCookies()) {
+                if (bottomStatusView != null) {
+                    bottomStatusView.setText("Account detected! Saving cookies…");
+                    bottomStatusView.setTextColor(Color.parseColor("#3DDC97"));
+                }
+                saveCookiesAndFinish(false);
+                return;
+            }
+            watcherHandler.postDelayed(this, 1500);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -47,11 +65,12 @@ public class YouTubeLoginActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.parseColor("#070A10"));
 
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(24, 20, 20, 20);
-        bar.setBackgroundColor(Color.parseColor("#0E131C"));
+        // Top Header
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(24, 18, 20, 18);
+        topBar.setBackgroundColor(Color.parseColor("#0E131C"));
 
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
@@ -62,13 +81,13 @@ public class YouTubeLoginActivity extends Activity {
         title.setTextSize(16f);
         titleBox.addView(title);
 
-        subtitleView = new TextView(this);
-        subtitleView.setText("Sign in once — session cookies save automatically");
-        subtitleView.setTextColor(Color.parseColor("#9AA6BA"));
-        subtitleView.setTextSize(11.5f);
-        titleBox.addView(subtitleView);
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Sign in once — session cookies save automatically");
+        subtitle.setTextColor(Color.parseColor("#9AA6BA"));
+        subtitle.setTextSize(11.5f);
+        titleBox.addView(subtitle);
 
-        bar.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        topBar.addView(titleBox, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         Button cancelBtn = new Button(this);
         cancelBtn.setText("Cancel");
@@ -76,19 +95,9 @@ public class YouTubeLoginActivity extends Activity {
             setResult(RESULT_CANCELED);
             finish();
         });
-        bar.addView(cancelBtn);
+        topBar.addView(cancelBtn);
 
-        Button saveBtn = new Button(this);
-        saveBtn.setText("Done / Save");
-        saveBtn.setBackgroundColor(Color.parseColor("#3DD9EB"));
-        saveBtn.setTextColor(Color.parseColor("#04121A"));
-        saveBtn.setOnClickListener(v -> saveCookiesAndFinish(true));
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sp.setMarginStart(12);
-        bar.addView(saveBtn, sp);
-
-        root.addView(bar, new LinearLayout.LayoutParams(
+        root.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -96,6 +105,7 @@ public class YouTubeLoginActivity extends Activity {
         progressBar.setVisibility(View.GONE);
         root.addView(progressBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 8));
 
+        // WebView
         webView = new WebView(this);
         WebSettings ws = webView.getSettings();
         ws.setJavaScriptEnabled(true);
@@ -125,18 +135,47 @@ public class YouTubeLoginActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 progressBar.setVisibility(View.GONE);
-                if (!finishedSaving && url != null && url.contains("youtube.com")) {
-                    if (hasAuthenticatedYouTubeCookies()) {
-                        subtitleView.setText("Signed in! Saving session cookies…");
-                        saveCookiesAndFinish(false);
+                if (!finishedSaving && url != null && url.contains("youtube.com") && hasAuthenticatedYouTubeCookies()) {
+                    if (bottomStatusView != null) {
+                        bottomStatusView.setText("Account detected! Saving cookies…");
+                        bottomStatusView.setTextColor(Color.parseColor("#3DDC97"));
                     }
+                    saveCookiesAndFinish(false);
                 }
             }
         });
 
         webView.loadUrl(LOGIN_URL);
         root.addView(webView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Prominent Bottom Status & Manual Save Bar
+        LinearLayout bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
+        bottomBar.setPadding(24, 16, 20, 20);
+        bottomBar.setBackgroundColor(Color.parseColor("#0E131C"));
+
+        bottomStatusView = new TextView(this);
+        bottomStatusView.setText("Waiting for Google sign-in…");
+        bottomStatusView.setTextColor(Color.parseColor("#E8EDF5"));
+        bottomStatusView.setTextSize(12.5f);
+        bottomBar.addView(bottomStatusView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button saveBtn = new Button(this);
+        saveBtn.setText("Save Cookies & Return");
+        saveBtn.setBackgroundColor(Color.parseColor("#3DD9EB"));
+        saveBtn.setTextColor(Color.parseColor("#04121A"));
+        saveBtn.setOnClickListener(v -> saveCookiesAndFinish(true));
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sp.setMarginStart(12);
+        bottomBar.addView(saveBtn, sp);
+
+        root.addView(bottomBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         setContentView(root);
+        watcherHandler.postDelayed(cookieWatcher, 1500);
     }
 
     private boolean hasAuthenticatedYouTubeCookies() {
@@ -144,9 +183,12 @@ public class YouTubeLoginActivity extends Activity {
         cm.flush();
         String c1 = cm.getCookie("https://www.youtube.com");
         String c2 = cm.getCookie("https://m.youtube.com");
-        String combined = (c1 != null ? c1 : "") + ";" + (c2 != null ? c2 : "");
+        String c3 = cm.getCookie("https://youtube.com");
+        String combined = (c1 != null ? c1 : "") + ";" + (c2 != null ? c2 : "") + ";" + (c3 != null ? c3 : "");
         boolean hasSid = combined.contains("SID=");
-        boolean hasAuth = combined.contains("SAPISID=") || combined.contains("__Secure-3PSID=");
+        boolean hasAuth = combined.contains("SAPISID=")
+                || combined.contains("__Secure-1PSID=")
+                || combined.contains("__Secure-3PSID=");
         return hasSid && hasAuth;
     }
 
@@ -176,6 +218,7 @@ public class YouTubeLoginActivity extends Activity {
 
         if (!manual && merged.isEmpty()) return;
         finishedSaving = true;
+        watcherHandler.removeCallbacks(cookieWatcher);
 
         StringBuilder netscape = new StringBuilder("# Netscape HTTP Cookie File\n");
         long exp = (System.currentTimeMillis() / 1000L) + 31536000L;
@@ -206,6 +249,7 @@ public class YouTubeLoginActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        watcherHandler.removeCallbacks(cookieWatcher);
         if (webView != null) webView.destroy();
         super.onDestroy();
     }

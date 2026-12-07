@@ -54,6 +54,9 @@
       const muted = !!(S.mobile.prefs?.mutedTasks?.[t.id]);
       ctl += `<button class="btn icon sm ghost" data-a="mute" data-tip="${muted ? 'Unmute alerts' : 'Mute alerts'}" aria-label="${muted ? 'Unmute alerts' : 'Mute alerts'}">${muted ? '🔕' : '🔔'}</button>`;
     }
+    if (S.store.get('sv_dev_mode', false)) {
+      ctl += `<button class="btn icon sm ghost" data-a="devlog" data-tip="Developer Logs" aria-label="Developer Logs" style="font-family:monospace;font-weight:700">&gt;_</button>`;
+    }
     if (!act) ctl += btn('remove', 'trash', 'Remove', 'ghost');
     const pct = t.percent || 0; const pc = t.status === 'PAUSED' ? 'paused' : t.status === 'ERROR' ? 'err' : t.status === 'COMPLETED' ? 'done' : '';
     const stageLbl = (t.status === 'DOWNLOADING' && t.stage) ? t.stage : label;
@@ -63,7 +66,7 @@
   }
   function paintTask(host, t) {
     let el = host.querySelector(`[data-id="${t.id}"]`);
-    const sig = [t.status, t.error, t.detail, t.queue_pos, t.title].join('|');
+    const sig = [t.status, t.stage, t.error, t.detail, t.queue_pos, t.title].join('|');
     if (!el) { el = h(`<div class="task" data-id="${t.id}"></div>`); host.prepend(el); el._sig = null; }
     if (el._sig !== sig || el._structural) { el.innerHTML = taskHTML(t); el._sig = sig; }
     else { const p = el.querySelector('.progress>i'); p.style.width = (t.percent || 0) + '%'; el.querySelector('.meta').innerHTML = taskHTML(t).match(/<div class="meta">([\s\S]*?)<\/div>/)[1]; const b = el.querySelector('.badge .tnum'); if (b) b.textContent = (ACTIVE.includes(t.status) || t.status === 'PAUSED') ? ' · ' + (t.percent || 0).toFixed(0) + '%' : ''; }
@@ -127,6 +130,7 @@
     const b = e.target.closest('.task [data-a]'); if (!b) return; const id = b.closest('.task').dataset.id; const a = b.dataset.a;
     try {
       if (a === 'mute' && S.mobile) { const m = S.mobile.toggleMuteTask(id); b.textContent = m ? '🔕' : '🔔'; return; }
+      if (a === 'devlog') { S.store.set('sv_settings_sec', 'Developer Logs'); S.store.set('sv_devlog_task', id); go('settings'); return; }
       if (a === 'open-native' && S.native) return await S.native.open(id);
       if (a === 'share-native' && S.native) return await S.native.share(id);
       if (a === 'ytlogin') {

@@ -16,6 +16,8 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
+import android.os.SystemClock;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -23,14 +25,27 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 
+import com.getcapacitor.JSArray;
+import com.yausername.youtubedl_android.YoutubeDL;
+import com.yausername.youtubedl_android.YoutubeDLRequest;
+import com.yausername.youtubedl_android.YoutubeDLResponse;
+
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Foreground Service managing independent per-download notifications, live telemetry,
@@ -57,8 +72,14 @@ public class DownloadForegroundService extends Service {
     public static final String EXTRA_ALERT_MSG = "alert_msg";
 
     private static final Map<String, TaskSnapshot> TASKS = new LinkedHashMap<>();
+    private static final Map<String, JSONObject> PAYLOADS = new ConcurrentHashMap<>();
+    private static final Set<String> PAUSED_IDS = ConcurrentHashMap.newKeySet();
+    private static final Set<String> CANCELLED_IDS = ConcurrentHashMap.newKeySet();
+    private static final ExecutorService BG_RUNNER = Executors.newFixedThreadPool(2);
+    private static final String KEY_DEV_LOGS = "dev_logs_json";
     private static int completedCountSession = 0;
     private static long completedBytesSession = 0L;
+    private static PowerManager.WakeLock wakeLock;
 
     private final ExecutorService renderPool = Executors.newFixedThreadPool(2);
     private NotificationManager nm;
@@ -183,6 +204,330 @@ public class DownloadForegroundService extends Service {
         i.putExtra(EXTRA_ALERT_TITLE, title);
         i.putExtra(EXTRA_ALERT_MSG, msg);
         ctx.startService(i);
+    }
+
+    private static synchronized void acquireWakeLock(Context ctx) {
+        try {
+            if (wakeLock == null) {
+                PowerManager pm = (PowerManager) ctx.getApplicationContext().getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "StreamVault::DownloadWakeLock");
+                }
+            }
+            if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire(30 * 60 * 1000L);
+        } catch (Exception ignored) {}
+    }
+
+    private static synchronized void releaseWakeLockIfIdle() {
+        try {
+            if (!hasAnyOngoing() && wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (Exception ignored) {}
+    }
+
+    public static void logDevEvent(Context ctx, String taskId, long startElapsed, String category, String stage, String detail) {
+        try {
+            double elapsedSec = Math.max(0, (SystemClock.elapsedRealtime() - startElapsed) / 1000.0);
+            JSONObject entry = new JSONObject();
+            entry.put("ts", System.currentTimeMillis());
+            entry.put("elapsed", String.format(Locale.US, "+%.2fs", elapsedSec));
+            entry.put("taskId", taskId != null ? taskId : "global");
+            entry.put("category", category != null ? category : "timing");
+            entry.put("stage", stage != null ? stage : "INFO");
+            entry.put("detail", detail != null ? detail : "");
+            SharedPreferences prefs = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            synchronized (KEY_DEV_LOGS) {
+                JSONArray arr = new JSONArray(prefs.getString(KEY_DEV_LOGS, "[]"));
+                JSONArray next = new JSONArray();
+                int start = Math.max(0, arr.length() - 299);
+                for (int i = start; i < arr.length(); i++) next.put(arr.get(i));
+                next.put(entry);
+                prefs.edit().putString(KEY_DEV_LOGS, next.toString()).apply();
+            }
+            StreamVaultNotificationPlugin.dispatchDevLog(entry);
+        } catch (Exception ignored) {}
+    }
+
+    public static JSArray getDevLogsArray(Context ctx) {
+        try {
+            String raw = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_DEV_LOGS, "[]");
+            return new JSArray(raw);
+        } catch (Exception e) {
+            return new JSArray();
+        }
+    }
+
+    public static void clearDevLogs(Context ctx) {
+        ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_DEV_LOGS, "[]").apply();
+    }
+
+    public static String formatDevLogsText(Context ctx) {
+        StringBuilder sb = new StringBuilder("StreamVault Developer Timing Logs\n=================================\n");
+        try {
+            JSONArray arr = new JSONArray(ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_DEV_LOGS, "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                sb.append("[").append(o.optString("elapsed")).append("] [")
+                  .append(o.optString("taskId")).append("] ")
+                  .append(o.optString("stage")).append(" — ")
+                  .append(o.optString("detail")).append("\n");
+            }
+        } catch (Exception ignored) {}
+        return sb.toString();
+    }
+
+    public static JSArray getPersistedTasksArray(Context ctx) {
+        JSArray out = new JSArray();
+        synchronized (TASKS) {
+            for (TaskSnapshot t : TASKS.values()) out.put(t.toJson());
+        }
+        return out;
+    }
+
+    public static void pauseNativeTask(Context ctx, String taskId) {
+        PAUSED_IDS.add(taskId);
+        StudioEngine.cancelProcess(taskId);
+        logDevEvent(ctx, taskId, SystemClock.elapsedRealtime(), "timing", "PAUSE", "User paused download");
+        synchronized (TASKS) {
+            TaskSnapshot t = TASKS.get(taskId);
+            if (t != null) {
+                t.status = "PAUSED";
+                t.speed = 0;
+                t.etaSeconds = -1;
+                updateTask(ctx, t.toJson());
+                StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(t.toJson());
+            }
+        }
+    }
+
+    public static void cancelNativeTask(Context ctx, String taskId) {
+        CANCELLED_IDS.add(taskId);
+        PAUSED_IDS.remove(taskId);
+        StudioEngine.cancelProcess(taskId);
+        logDevEvent(ctx, taskId, SystemClock.elapsedRealtime(), "timing", "CANCEL", "User cancelled download");
+        synchronized (TASKS) {
+            TaskSnapshot t = TASKS.get(taskId);
+            if (t != null) {
+                t.status = "STOPPED";
+                t.speed = 0;
+                t.etaSeconds = -1;
+                StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(t.toJson());
+            }
+        }
+        removeTask(ctx, taskId);
+    }
+
+    public static void resumeNativeTask(Context ctx, String taskId) {
+        PAUSED_IDS.remove(taskId);
+        CANCELLED_IDS.remove(taskId);
+        JSONObject payload = PAYLOADS.get(taskId);
+        if (payload != null) {
+            logDevEvent(ctx, taskId, SystemClock.elapsedRealtime(), "timing", "RESUME", "Resuming immediately on .part file");
+            enqueueNativeDownload(ctx, payload);
+        }
+    }
+
+    public static void enqueueNativeDownload(Context ctx, JSONObject payload) {
+        if (payload == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        final String id = payload.optString("id", "");
+        if (id.isEmpty()) return;
+        PAYLOADS.put(id, payload);
+        PAUSED_IDS.remove(id);
+        CANCELLED_IDS.remove(id);
+        acquireWakeLock(appCtx);
+
+        final long t0 = SystemClock.elapsedRealtime();
+        logDevEvent(appCtx, id, t0, "timing", "TASK_QUEUED",
+                payload.optString("quality", "") + " | " + payload.optString("url", ""));
+
+        TaskSnapshot initSnap = TaskSnapshot.fromJson(payload);
+        initSnap.status = "DOWNLOADING";
+        initSnap.error = "";
+        updateTask(appCtx, initSnap.toJson());
+        StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(initSnap.toJson());
+
+        BG_RUNNER.execute(() -> runNativeTask(appCtx, payload, t0));
+    }
+
+    private static List<String> jsonArrayToList(JSONArray arr) {
+        List<String> out = new ArrayList<>();
+        if (arr != null) for (int i = 0; i < arr.length(); i++) out.add(arr.optString(i, ""));
+        return out;
+    }
+
+    private static long parseSizeBytes(String num, String unit) {
+        try {
+            double v = Double.parseDouble(num);
+            String u = unit.toUpperCase(Locale.US);
+            if (u.equals("KIB")) return Math.round(v * 1024);
+            if (u.equals("MIB")) return Math.round(v * 1048576);
+            if (u.equals("GIB")) return Math.round(v * 1073741824);
+            if (u.equals("KB")) return Math.round(v * 1000);
+            if (u.equals("MB")) return Math.round(v * 1000000);
+            if (u.equals("GB")) return Math.round(v * 1000000000);
+            return Math.round(v);
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static void runNativeTask(Context ctx, JSONObject payload, long t0) {
+        String id = payload.optString("id", "");
+        String url = payload.optString("url", "");
+        List<String> primaryArgs = jsonArrayToList(payload.optJSONArray("primaryArgs"));
+        List<String> fallbackArgs = jsonArrayToList(payload.optJSONArray("fallbackArgs"));
+        List<String> noThumbArgs = jsonArrayToList(payload.optJSONArray("noThumbArgs"));
+
+        TaskSnapshot snap = TaskSnapshot.fromJson(payload);
+        snap.status = "DOWNLOADING";
+        snap.error = "";
+
+        final Pattern pctPat = Pattern.compile("(\\d+(?:\\.\\d+)?)%");
+        final Pattern szPat = Pattern.compile("of\\s+~?\\s*([\\d.]+)\\s*([KMG]i?B)", Pattern.CASE_INSENSITIVE);
+        final Pattern spPat = Pattern.compile("at\\s+([\\d.]+)\\s*([KMG]i?B)/s", Pattern.CASE_INSENSITIVE);
+        final Pattern etaPat = Pattern.compile("ETA\\s+(?:(\\d+):)?(\\d{1,2}):(\\d{2})", Pattern.CASE_INSENSITIVE);
+
+        final long[] lastEmitMs = {0L};
+        final long[] baseDone = {0L};
+        final long[] curTotal = {0L};
+        final long expectedBytes = payload.optLong("expected_bytes", 0L);
+
+        boolean usedFallback = false;
+        boolean skipThumb = false;
+        YoutubeDLResponse res = null;
+        Exception lastErr = null;
+
+        for (int attempt = 0; attempt < 4; attempt++) {
+            if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) break;
+            List<String> argsToRun = usedFallback ? fallbackArgs : (skipThumb && !noThumbArgs.isEmpty() ? noThumbArgs : primaryArgs);
+            logDevEvent(ctx, id, t0, usedFallback ? "fallback" : "timing", "ENGINE_START",
+                    (usedFallback ? "Fallback client" : "Primary client") + " (attempt " + (attempt + 1) + ")");
+            try {
+                // Explicitly clear any prior fallback status/error before running
+                snap.status = "DOWNLOADING";
+                snap.error = "";
+                StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
+
+                YoutubeDLRequest req = new YoutubeDLRequest(url);
+                StudioEngine.addArgsList(req, argsToRun);
+                res = YoutubeDL.getInstance().execute(req, id, (progress, eta, line) -> {
+                    if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) return kotlin.Unit.INSTANCE;
+                    String l = line != null ? line : "";
+                    if (l.contains("[Merger]")) {
+                        snap.status = "MERGING";
+                        snap.speed = 0;
+                        logDevEvent(ctx, id, t0, "timing", "FFMPEG_MERGE", "Merging streams & metadata");
+                        updateTask(ctx, snap.toJson());
+                        StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
+                        return kotlin.Unit.INSTANCE;
+                    }
+                    if (l.contains("[ExtractAudio]") || l.contains("[EmbedThumbnail]") || l.contains("[Metadata]")) {
+                        snap.status = "EMBEDDING METADATA";
+                        snap.speed = 0;
+                        updateTask(ctx, snap.toJson());
+                        StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
+                        return kotlin.Unit.INSTANCE;
+                    }
+                    Matcher pm = pctPat.matcher(l);
+                    double rawPct = progress >= 0 ? progress : (pm.find() ? Double.parseDouble(pm.group(1)) : -1);
+                    if (rawPct < 0) return kotlin.Unit.INSTANCE;
+
+                    Matcher szm = szPat.matcher(l);
+                    long streamTot = szm.find() ? parseSizeBytes(szm.group(1), szm.group(2)) : (curTotal[0] > 0 ? curTotal[0] : expectedBytes);
+                    if (curTotal[0] > 0 && streamTot > 0 && Math.abs(streamTot - curTotal[0]) > 1048576L && rawPct < 25) {
+                        baseDone[0] += curTotal[0];
+                        logDevEvent(ctx, id, t0, "timing", "STREAM_2_START", "Audio stream started");
+                    }
+                    if (streamTot > 0) curTotal[0] = streamTot;
+                    long curDone = streamTot > 0 ? Math.round(streamTot * Math.min(100.0, rawPct) / 100.0) : 0;
+                    long done = baseDone[0] + curDone;
+                    long tot = Math.max(expectedBytes, Math.max(baseDone[0] + streamTot, done));
+                    int pct = tot > 0 ? (int) Math.min(99, Math.round(done * 100.0 / tot)) : (int) Math.round(rawPct);
+
+                    Matcher spm = spPat.matcher(l);
+                    double spd = spm.find() ? parseSizeBytes(spm.group(1), spm.group(2)) : 0;
+                    Matcher etam = etaPat.matcher(l);
+                    double parsedEta = eta >= 0 ? eta : (etam.find()
+                            ? (Integer.parseInt(etam.group(1) != null ? etam.group(1) : "0") * 3600
+                            + Integer.parseInt(etam.group(2)) * 60 + Integer.parseInt(etam.group(3))) : -1);
+
+                    snap.status = "DOWNLOADING";
+                    snap.error = "";
+                    snap.percent = pct;
+                    snap.downloaded = done;
+                    snap.total = tot;
+                    if (spd > 0) snap.speed = spd;
+                    if (parsedEta >= 0) snap.etaSeconds = parsedEta;
+
+                    long now = SystemClock.elapsedRealtime();
+                    if (now - lastEmitMs[0] >= 350L) {
+                        lastEmitMs[0] = now;
+                        updateTask(ctx, snap.toJson());
+                        StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
+                    }
+                    return kotlin.Unit.INSTANCE;
+                });
+                lastErr = null;
+                break;
+            } catch (Exception e) {
+                if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) break;
+                lastErr = e;
+                String msg = e.getMessage() != null ? e.getMessage() : "";
+                logDevEvent(ctx, id, t0, "error", "ATTEMPT_ERROR", msg);
+                if (!skipThumb && msg.toLowerCase(Locale.US).matches(".*(embedthumbnail|atomicparsley|mutagen).*")) {
+                    skipThumb = true;
+                    continue;
+                }
+                if (!usedFallback && !fallbackArgs.isEmpty() && msg.toLowerCase(Locale.US).matches(".*(403|sabr|sign in|bot|requested format|new_player_ytcfg|unboundlocalerror).*")) {
+                    usedFallback = true;
+                    logDevEvent(ctx, id, t0, "fallback", "FALLBACK_SWITCH", "Switching to fallback client after primary failure");
+                    continue;
+                }
+                try { Thread.sleep(2000L); } catch (InterruptedException ignored) {}
+            }
+        }
+
+        if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) {
+            releaseWakeLockIfIdle();
+            return;
+        }
+
+        if (lastErr == null && res != null) {
+            try {
+                String out = res.getOut() != null ? res.getOut() : "";
+                String fp = "";
+                String[] lines = out.split("\\r?\\n");
+                for (int i = lines.length - 1; i >= 0; i--) {
+                    String l = lines[i].trim();
+                    if (l.startsWith("/")) { fp = l; break; }
+                }
+                File f = !fp.isEmpty() ? new File(fp) : null;
+                if (f != null && f.isFile()) {
+                    String pubLoc = StudioEngine.saveFileToPublicDownloads(ctx, f);
+                    snap.status = "COMPLETED";
+                    snap.percent = 100;
+                    snap.filepath = f.getAbsolutePath();
+                    snap.total = f.length();
+                    snap.downloaded = f.length();
+                    snap.error = "";
+                    logDevEvent(ctx, id, t0, "timing", "SAVED_PUBLIC", pubLoc + " (" + fmtBytes(f.length()) + ")");
+                    updateTask(ctx, snap.toJson());
+                    StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
+                    releaseWakeLockIfIdle();
+                    return;
+                }
+            } catch (Exception e) {
+                lastErr = e;
+            }
+        }
+
+        snap.status = "ERROR";
+        snap.speed = 0;
+        snap.error = lastErr != null && lastErr.getMessage() != null ? lastErr.getMessage() : "Download failed";
+        logDevEvent(ctx, id, t0, "error", "TASK_FAILED", snap.error);
+        updateTask(ctx, snap.toJson());
+        StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
+        releaseWakeLockIfIdle();
     }
 
     @Override

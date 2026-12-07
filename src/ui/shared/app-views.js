@@ -18,7 +18,7 @@
   async function changeDir() { const p = await chooseFolder(); if (!p) return; try { await patchSettings({ download_dir: p }); A.config = await S.api.get('/api/config'); I.route(); } catch { } }
 
   /* ----- settings ----- */
-  const SECS = (admin) => ['General', 'Appearance', ...(S.env.electron ? ['Notifications'] : []), 'Download', 'Audio', 'Video', ...(admin ? ['Queue', 'Network'] : []), A.config.native ? 'YouTube & Cookies' : 'Browser integration', 'Storage', ...(admin ? ['Advanced'] : []), 'About'];
+  const SECS = (admin) => ['General', 'Appearance', ...(S.env.electron ? ['Notifications'] : []), 'Download', 'Audio', 'Video', ...(admin ? ['Queue', 'Network'] : []), A.config.native ? 'YouTube & Cookies' : 'Browser integration', 'Storage', ...(admin ? ['Advanced'] : []), ...(S.store.get('sv_dev_mode', false) ? ['Developer Logs'] : []), 'About'];
   function row(label, desc, control) { const r = h(`<div class="set-row"><div><div>${esc(label)}</div>${desc ? `<div class="d">${esc(desc)}</div>` : ''}</div><div class="ctl"></div></div>`); $('.ctl', r).append(control); return r; }
   const sel = (key, options, label) => { const d = document.createElement('div'); dd(d, { options, value: String(A.settings[key]), ariaLabel: label, onChange: (v) => patchSettings({ [key]: typeof A.settings[key] === 'number' ? +v : v }) }); return d; };
   const tog = (key) => { const t = h(toggleHTML('t' + key, A.settings[key])); const f = () => { const on = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', on); patchSettings({ [key]: on }).catch(() => t.setAttribute('aria-checked', !on)); }; t.onclick = f; t.onkeydown = (e) => (e.key === ' ' || e.key === 'Enter') && (e.preventDefault(), f()); return t; };
@@ -28,10 +28,25 @@
   const SECTIONS = {
     General: (b) => {
       const isMob = !!(A.config.native || S.env.capacitor || document.body.classList.contains('device-mobile'));
+      const devTog = (() => {
+        const t = h(toggleHTML('tdevmode', !!S.store.get('sv_dev_mode', false)));
+        const f = () => {
+          const on = t.getAttribute('aria-checked') !== 'true';
+          t.setAttribute('aria-checked', on);
+          S.store.set('sv_dev_mode', on);
+          if (S.mobile && S.mobile.refreshDevLogPill) S.mobile.refreshDevLogPill();
+          say('info', 'Developer Mode', on ? 'Developer Logs tab enabled.' : 'Developer Mode disabled.');
+          I.route();
+        };
+        t.onclick = f;
+        t.onkeydown = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); f(); } };
+        return t;
+      })();
       b.append(
         row('Language', 'Only English is available in this version.', (() => { const d = document.createElement('div'); dd(d, { options: opt([['en', 'English'], ['es', 'Español', 'Translation not available yet', true], ['fr', 'Français', 'Translation not available yet', true], ['de', 'Deutsch', 'Translation not available yet', true]]), value: 'en', ariaLabel: 'Language' }); return d; })()),
         ...(!isMob ? [row('Collapse sidebar', 'Ctrl+B also toggles it.', (() => { const t = h(toggleHTML('tcol', document.body.classList.contains('nav-collapsed'))); t.onclick = () => { I.toggleNav(); t.setAttribute('aria-checked', document.body.classList.contains('nav-collapsed')); }; return t; })())] : []),
-        ...(A.config.admin && !A.config.native ? [row('Check for yt-dlp updates on start', 'Needs internet access to PyPI.', tog('auto_update_check'))] : [])
+        ...(A.config.admin && !A.config.native ? [row('Check for yt-dlp updates on start', 'Needs internet access to PyPI.', tog('auto_update_check'))] : []),
+        row('Developer Mode', 'Show step-by-step timing waterfall, fallback events, and raw yt-dlp logs.', devTog)
       );
     },
     Appearance: (b) => { const d = document.createElement('div'); const o = () => [...S.themes.BUILTIN.map((t) => ({ value: t.id, label: t.name, group: 'Built-in' })), ...S.themes.custom.map((t) => ({ value: t.id, label: t.name, group: 'Custom' }))]; dd(d, { options: o(), value: S.themes.current, searchable: true, ariaLabel: 'Theme', onChange: (v) => { S.themes.apply(v); patchSettings({ theme: v }, true).catch(() => { }); } }); const bt = h(`<a class="btn secondary" href="#themes">${icon('theme')}Open Theme Studio</a>`); b.append(row('Theme', 'Applies instantly and is remembered.', d), row('Create or edit themes', 'Colors, radius, glass, blur, shadows, motion, fonts.', bt)); },
@@ -57,22 +72,89 @@
     Network: (b) => { b.append(row('Proxy', 'http://, https:// or socks5:// — leave empty for none.', txt('proxy', 'socks5://127.0.0.1:1080')), row('Network timeout (seconds)', '5–300', txt('timeout', '', 'number'))); },
     'YouTube & Cookies': (b) => SECTIONS['Browser integration'](b),
     'Browser integration': (b) => {
+      const openPasteModal = () => {
+        S.modal.open({
+          title: 'Paste Netscape Cookies Text',
+          kind: 'info',
+          wide: true,
+          dismissValue: null,
+          body: `<div class="list" style="gap:10px"><div class="dim" style="font-size:12.5px">Paste the contents of a Netscape-format <code>cookies.txt</code> (7 tab-separated columns). Stored privately on-device only.</div><textarea class="input" id="sv-cookie-paste" rows="8" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com&#9;TRUE&#9;/&#9;TRUE&#9;1799999999&#9;SID&#9;..." style="font-family:monospace;font-size:12px;resize:vertical"></textarea></div>`,
+          actions: [{ label: 'Cancel', variant: 'ghost', value: null }, { label: 'Save Cookies', variant: 'primary', value: '__save__' }],
+          onMount: (body, done) => {
+            const foot = body.parentElement.querySelector('.primary');
+            foot.onclick = async () => {
+              const text = $('#sv-cookie-paste', body).value || '';
+              try {
+                const r = await S.api.post('/api/cookies/paste', { text });
+                A.config.cookies = true;
+                say('success', 'Cookies saved', `${r.entries} entries stored privately for your session`);
+                done('saved');
+                I.route();
+              } catch (x) { fail(x); }
+            };
+          }
+        });
+      };
       if (A.config.native) {
         const badge = h(`<span class="badge ${A.config.cookies ? 'ok' : 'live'}">${A.config.cookies ? 'Signed In (Cookies Active)' : 'Cookieless Mode (Active — No Sign-In Needed)'}</span>`);
         b.append(row('Authentication Mode', 'Public YouTube videos work automatically without signing in.', badge));
+        const opt1 = h(`<div class="row wrap"><button class="btn primary" id="ytlogin">Sign in to YouTube (Auto-Save)</button><button class="btn ghost danger" id="cd" ${A.config.cookies ? '' : 'disabled'}>Sign Out / Clear</button></div>`);
+        $('#ytlogin', opt1).onclick = async () => { try { const r = await S.api.post('/api/cookies/youtube-login'); if (r.cookies) { A.config.cookies = true; say('success', 'YouTube signed in', 'Session cookies saved for downloads'); I.route(); } else say('info', 'Sign-in cancelled', 'No cookies were saved'); } catch (x) { fail(x); } };
+        $('#cd', opt1).onclick = async () => { try { await S.api.del('/api/cookies'); A.config.cookies = false; say('info', 'Cookies removed'); I.route(); } catch (x) { fail(x); } };
+        b.append(row('Option 1 — In-App YouTube Sign-In', 'Opens an embedded browser and captures session cookies automatically.', opt1));
+        const opt2 = h(`<div class="row wrap"><input type="file" accept=".txt" hidden id="cf"><button class="btn secondary" id="cb">${icon('save')}Import cookies.txt</button><button class="btn secondary" id="cp">Paste Cookie Text</button></div>`);
+        $('#cb', opt2).onclick = () => $('#cf', opt2).click();
+        $('#cf', opt2).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); try { const r = await S.api.req('POST', '/api/cookies/upload', fd); A.config.cookies = true; say('success', 'Cookies saved', `${r.entries} entries stored privately for your session`); I.route(); } catch (x) { fail(x); } };
+        $('#cp', opt2).onclick = openPasteModal;
+        b.append(row('Option 2 — Import or Paste cookies.txt', A.config.cookies ? 'Cookies are stored privately on-device. Contents are never shown.' : 'Netscape format, up to 1 MB.', opt2));
+        const opt3 = h(`<button class="btn secondary" id="ytapp">Open YouTube App</button>`);
+        opt3.onclick = () => { S.native.openYouTubeApp().catch((x) => fail(x)); };
+        b.append(row('Option 3 — Open YouTube App', 'Note: Android sandboxes external apps, so signing in inside the YouTube app cannot share cookies with StreamVault.', opt3));
+        b.append(h(`<details class="errdet" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600;font-size:13px">How to get cookies.txt (3 steps)</summary><ol class="dim" style="margin:8px 0 0 18px;font-size:12.5px;line-height:1.6"><li>Open YouTube in a browser (Chrome / Kiwi / Firefox) and sign in.</li><li>Export cookies in Netscape format using a <b>Get cookies.txt LOCALLY</b> extension (or tap <b>Sign in to YouTube</b> above).</li><li>Tap <b>Import cookies.txt</b> or <b>Paste Cookie Text</b> above.</li></ol></details>`));
+        return;
       }
       const showBrowser = A.config.admin && A.config.local; const cs = sel('cookie_browser', opt([['none', 'Don’t use a browser'], ['chrome', 'Chrome'], ['firefox', 'Firefox'], ['edge', 'Edge'], ['brave', 'Brave'], ['opera', 'Opera'], ['vivaldi', 'Vivaldi']]), 'Cookie source'); if (showBrowser) b.append(row('Cookie source', 'Reads cookies from a browser installed on this computer. Only use for content you’re allowed to access.', cs));
-      const up = h(`<div class="row wrap"><input type="file" accept=".txt" hidden id="cf">${A.config.native ? `<button class="btn primary" id="ytlogin">Sign in to YouTube (Auto-Save)</button><button class="btn secondary" id="ytapp">Open YouTube App</button>` : ''}<button class="btn secondary" id="cb">${icon('save')}${A.config.native ? 'Import cookies.txt' : 'Upload cookies.txt'}</button><button class="btn ghost danger" id="cd" ${A.config.cookies ? '' : 'disabled'}>${A.config.native ? 'Sign Out / Clear' : 'Remove'}</button></div>`);
-      if (A.config.native) {
-        $('#ytlogin', up).onclick = async () => { try { const r = await S.api.post('/api/cookies/youtube-login'); if (r.cookies) { A.config.cookies = true; say('success', 'YouTube signed in', 'Session cookies saved for downloads'); I.route(); } else say('info', 'Sign-in cancelled', 'No cookies were saved'); } catch (x) { fail(x); } };
-        $('#ytapp', up).onclick = () => { S.native.openYouTubeApp().catch((x) => fail(x)); };
-      }
+      const up = h(`<div class="row wrap"><input type="file" accept=".txt" hidden id="cf"><button class="btn secondary" id="cb">${icon('save')}Upload cookies.txt</button><button class="btn secondary" id="cp">Paste Cookie Text</button><button class="btn ghost danger" id="cd" ${A.config.cookies ? '' : 'disabled'}>Remove</button></div>`);
       $('#cb', up).onclick = () => $('#cf', up).click(); $('#cf', up).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); try { const r = await S.api.req('POST', '/api/cookies/upload', fd); A.config.cookies = true; say('success', 'Cookies saved', `${r.entries} entries stored privately for your session`); I.route(); } catch (x) { fail(x); } };
+      $('#cp', up).onclick = openPasteModal;
       $('#cd', up).onclick = async () => { try { await S.api.del('/api/cookies'); A.config.cookies = false; say('info', 'Cookies removed'); I.route(); } catch (x) { fail(x); } };
       b.append(row('Cookies file', A.config.cookies ? 'Your cookies.txt is stored privately for your session only. Its contents are never shown.' : 'Optional. Netscape format, up to 1 MB. Only for content you’re allowed to access.', up));
-      b.append(h(`<details class="errdet" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600;font-size:13px">How to get cookies.txt (3 steps)</summary><ol class="dim" style="margin:8px 0 0 18px;font-size:12.5px;line-height:1.6"><li>Open YouTube in a browser (Chrome / Kiwi / Firefox) and sign in.</li><li>Export cookies in Netscape format using a <b>Get cookies.txt LOCALLY</b> extension${A.config.native ? ' (or tap <b>Sign in to YouTube</b> above)' : ''}.</li><li>Tap <b>Upload cookies.txt</b> and select the saved file.</li></ol></details>`));
-          },
-    Storage: (b) => { if (A.config.native) return b.append(row('Where files are stored', `${A.config.free_h || '—'} free on this phone. Finished videos and audio automatically save to your public Downloads/StreamVault folder and appear in Gallery & Music apps.`, h('<span class="badge ok">Downloads/StreamVault</span>'))); if (!A.config.admin) return b.append(row('Where files are stored', A.config.retention_hours ? `Downloads are prepared on the server and deleted after ${A.config.retention_hours} hours. Use Save to device to keep them.` : 'Downloads are stored on the server.', h('<span class="badge">Server</span>'))); const c = h(`<div class="row"><input class="input" readonly value="${esc(A.config.download_dir || '')}" aria-label="Download folder"><button class="btn secondary">${icon('folder')}Change</button></div>`); $('button', c).onclick = changeDir; b.append(row('Download folder', `${A.config.free_h || '—'} free. ${A.config.local ? '' : 'Set on the server.'}`, c)); },
+      b.append(h(`<details class="errdet" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600;font-size:13px">How to get cookies.txt (3 steps)</summary><ol class="dim" style="margin:8px 0 0 18px;font-size:12.5px;line-height:1.6"><li>Open YouTube in a browser (Chrome / Kiwi / Firefox) and sign in.</li><li>Export cookies in Netscape format using a <b>Get cookies.txt LOCALLY</b> extension.</li><li>Tap <b>Upload cookies.txt</b> and select the saved file.</li></ol></details>`));
+    },
+    Storage: (b) => {
+      if (A.config.native) {
+        const curSub = A.config.download_subdir || 'StreamVault';
+        const curDisp = A.config.download_subdir_display || ('Downloads/' + curSub);
+        const c = h(`<div class="row"><input class="input" readonly value="${esc(curDisp)}" aria-label="Download folder"><button class="btn secondary">${icon('folder')}Change</button></div>`);
+        $('button', c).onclick = () => {
+          S.modal.open({
+            title: 'Change Download Folder',
+            kind: 'info',
+            dismissValue: null,
+            body: `<div class="list" style="gap:10px"><div class="dim" style="font-size:12.5px">Subfolder inside your phone’s public <b>Downloads</b> directory (Android MediaStore compliant).</div><input class="input" id="sv-subdir-in" value="${esc(curSub)}" placeholder="e.g. StreamVault or Movies/YouTube"><div class="row wrap" style="gap:6px"><button type="button" class="btn sm ghost" data-pre="StreamVault">Downloads/StreamVault</button><button type="button" class="btn sm ghost" data-pre="Movies">Downloads/Movies</button><button type="button" class="btn sm ghost" data-pre="Music">Downloads/Music</button><button type="button" class="btn sm ghost" data-pre="">Downloads (root)</button></div></div>`,
+            actions: [{ label: 'Cancel', variant: 'ghost', value: null }, { label: 'Save Folder', variant: 'primary', value: '__save__' }],
+            onMount: (body, done) => {
+              $$('[data-pre]', body).forEach((pb) => { pb.onclick = () => { $('#sv-subdir-in', body).value = pb.dataset.pre; }; });
+              const foot = body.parentElement.querySelector('.primary');
+              foot.onclick = async () => {
+                const sub = $('#sv-subdir-in', body).value.trim();
+                try {
+                  const res = await S.api.put('/api/storage/subdir', { subdir: sub });
+                  A.config.download_subdir = res.subdir;
+                  A.config.download_subdir_display = res.display;
+                  say('success', 'Download folder updated', res.display);
+                  done('saved');
+                  I.route();
+                } catch (x) { fail(x); }
+              };
+            }
+          });
+        };
+        return b.append(row('Download folder', `${A.config.free_h || '—'} free on this phone. Finished videos and audio save here and appear in Gallery & Music apps.`, c));
+      }
+      if (!A.config.admin) return b.append(row('Where files are stored', A.config.retention_hours ? `Downloads are prepared on the server and deleted after ${A.config.retention_hours} hours. Use Save to device to keep them.` : 'Downloads are stored on the server.', h('<span class="badge">Server</span>')));
+      const c = h(`<div class="row"><input class="input" readonly value="${esc(A.config.download_dir || '')}" aria-label="Download folder"><button class="btn secondary">${icon('folder')}Change</button></div>`); $('button', c).onclick = changeDir; b.append(row('Download folder', `${A.config.free_h || '—'} free. ${A.config.local ? '' : 'Set on the server.'}`, c));
+    },
     Advanced: (b) => {
       if (A.config.native) {
         const up = h('<button class="btn primary">Update yt-dlp</button>');
@@ -81,7 +163,7 @@
           row('Android Native Engine', 'Bundles yt-dlp, FFmpeg, QuickJS (libqjs.so), and Aria2c on-device.', h('<span class="badge ok">QuickJS + Aria2c</span>')),
           row('Update yt-dlp', 'Pulls the latest yt-dlp extractor update to resolve YouTube format changes.', up),
           row('FFmpeg', 'Bundled inside StreamVault APK.', h('<span class="badge ok">Installed</span>')),
-          row('Output Folder', 'Public Downloads/StreamVault (MediaScanner indexed).', h('<span class="badge">Downloads/StreamVault</span>'))
+          row('Output Folder', 'Public Downloads folder (MediaScanner indexed).', h(`<span class="badge">${esc(A.config.download_subdir_display || 'Downloads/StreamVault')}</span>`))
         );
         return;
       }
@@ -91,27 +173,116 @@
       const up = h(`<button class="btn secondary">${A.config.native ? 'Update yt-dlp (Nightly)' : 'Update yt-dlp'}</button>`); up.onclick = async () => { up.classList.add('loading'); try { const r = await S.api.post('/api/ytdlp/update'); S.modal.alert({ title: 'yt-dlp updated', msg: r.message, kind: 'success' }); } catch (x) { fail(x); } finally { up.classList.remove('loading'); } };
       b.append(row('Diagnostics', 'Checks yt-dlp, FFmpeg, Deno, folders and internet. “Test download” fetches a short public clip.', (() => { const w = h('<div class="row wrap"></div>'); w.append(c1, c2); return w; })()), row('Update yt-dlp', A.config.native ? 'Pulls the latest yt-dlp nightly build to bypass YouTube sign-in walls.' : 'Fixes most “download suddenly stopped working” problems. Restart StreamVault afterwards.', up));
       const u = h('<button class="btn secondary">Check yt-dlp version</button>'); u.onclick = async () => { u.classList.add('loading'); try { const r = await S.api.get('/api/ytdlp/version'); say(r.update_available ? 'warning' : 'success', 'yt-dlp', r.latest ? (r.update_available ? `Update available: ${r.installed} → ${r.latest}. Run: pip install -U yt-dlp` : `Up to date (${r.installed})`) : r.error); } catch (e) { fail(e); } finally { u.classList.remove('loading'); } }; b.append(row('yt-dlp version', `Installed: ${A.config.ytdlp || 'unknown'}`, u), row('FFmpeg', A.config.ffmpeg ? 'Found' : 'Not found on this server. Run 1_setup_windows.bat.', h(`<span class="badge ${A.config.ffmpeg ? 'ok' : 'err'}">${A.config.ffmpeg ? 'Installed' : 'Missing'}</span>`))); },
-    About: (b) => { b.append(h(aboutHTML())); const ub = $('#sv-about-upd', b); if (ub) ub.onclick = async () => { ub.classList.add('loading'); try { const r = await S.api.post('/api/ytdlp/update'); say('success', 'Engine', r.message || 'Up to date'); } catch (e) { fail(e); } finally { ub.classList.remove('loading'); } }; }
+    'Developer Logs': (b) => {
+      let logs = [];
+      let filter = 'all';
+      let autoScroll = true;
+      const taskFilter = S.store.get('sv_devlog_task', '');
+      S.store.set('sv_devlog_task', '');
+      b.innerHTML = `<div class="list" style="gap:10px">
+        <div class="row wrap" style="gap:6px;align-items:center">
+          <div class="seg" id="dl-filt" role="tablist">
+            <button data-f="all" class="active">All</button>
+            <button data-f="TIMINGS">Timings</button>
+            <button data-f="FALLBACK">Fallbacks</button>
+            <button data-f="ERROR">Errors</button>
+            <button data-f="RAW">Raw yt-dlp</button>
+          </div>
+          <span class="sp"></span>
+          <label class="row" style="gap:6px;font-size:12px;cursor:pointer"><input type="checkbox" id="dl-as" checked>Auto-scroll</label>
+        </div>
+        <div class="row wrap" style="gap:8px">
+          <button type="button" class="btn sm secondary" id="dl-copy">Copy All Logs</button>
+          ${A.config.native ? '<button type="button" class="btn sm secondary" id="dl-save">Save .log to Downloads</button>' : ''}
+          <button type="button" class="btn sm ghost danger" id="dl-clear">Clear Logs</button>
+        </div>
+        <div id="dl-box" style="background:var(--surface-2,#0b0f17);border:1px solid var(--border);border-radius:10px;padding:10px;max-height:360px;overflow:auto;font-family:monospace;font-size:11.5px;line-height:1.5"></div>
+      </div>`;
+      const box = $('#dl-box', b);
+      const matchFilter = (e) => {
+        if (filter === 'all') return true;
+        if (filter === 'TIMINGS') return ['TASK_QUEUED', 'ENGINE_START', 'STREAM_1_START', 'STREAM_2_START', 'FFMPEG_MERGE', 'SAVED_PUBLIC', 'PAUSE', 'RESUME', 'COMPLETED'].includes(e.stage) || e.category === 'TIMING';
+        return (e.category || '').toUpperCase() === filter;
+      };
+      const rowHTML = (e) => {
+        const col = e.category === 'ERROR' ? 'var(--danger,#ef4444)' : e.category === 'FALLBACK' ? 'var(--warning,#f59e0b)' : e.category === 'RAW' ? 'var(--muted)' : 'var(--accent)';
+        return `<div style="padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.04);word-break:break-word"><span class="faint">[${esc(e.ts || '')}]</span> <span style="color:var(--ok,#22c55e)">+${esc(e.elapsed || '0.00s')}</span> <span style="color:${col};font-weight:700">${esc(e.stage || '')}</span> ${e.taskId ? `<span class="dim">[${esc(e.taskId)}]</span> ` : ''}<span class="dim">${esc(e.detail || '')}</span></div>`;
+      };
+      const renderLogs = () => {
+        const list = logs.filter((e) => (!taskFilter || e.taskId === taskFilter) && matchFilter(e));
+        box.innerHTML = list.length ? list.map(rowHTML).join('') : '<div class="dim" style="padding:18px;text-align:center">No developer logs recorded yet. Start a download to capture step-by-step timings.</div>';
+        if (autoScroll) box.scrollTop = box.scrollHeight;
+      };
+      $$('#dl-filt button', b).forEach((btn) => {
+        btn.onclick = () => {
+          filter = btn.dataset.f;
+          $$('#dl-filt button', b).forEach((x) => x.classList.toggle('active', x === btn));
+          renderLogs();
+        };
+      });
+      $('#dl-as', b).onchange = (e) => { autoScroll = e.target.checked; };
+      $('#dl-copy', b).onclick = async () => {
+        const txt = logs.map((e) => `[${e.ts}] +${e.elapsed} [${e.category}] ${e.stage} (${e.taskId || '-'}) ${e.detail || ''}`).join('\n');
+        try { await navigator.clipboard.writeText(txt || 'No logs'); say('success', 'Copied', `${logs.length} log entries copied`); } catch { say('error', 'Copy failed', 'Clipboard unavailable'); }
+      };
+      const saveBtn = $('#dl-save', b);
+      if (saveBtn) saveBtn.onclick = async () => {
+        try { const r = await S.api.post('/api/devlogs/save'); say('success', 'Log Saved', r.location || 'Downloads/StreamVault'); } catch (x) { fail(x); }
+      };
+      $('#dl-clear', b).onclick = async () => {
+        try { await S.api.del('/api/devlogs'); logs = []; renderLogs(); say('info', 'Developer Logs', 'Logs cleared'); } catch (x) { fail(x); }
+      };
+      S.api.get('/api/devlogs').then((r) => { logs = r.logs || []; renderLogs(); }).catch(() => renderLogs());
+      const onLive = (ev) => {
+        if (!document.body.contains(box)) { document.removeEventListener('sv-devlog', onLive); return; }
+        if (ev.detail) { logs.push(ev.detail); if (logs.length > 500) logs.shift(); renderLogs(); }
+      };
+      document.addEventListener('sv-devlog', onLive);
+    },
+    About: (b) => { b.append(h(aboutHTML())); wireAbout(b, true); }
   };
   const fmtA = [['mp3', 'MP3'], ['m4a', 'M4A'], ['original', 'Original audio']];
   views.settings = (v) => {
+    const jumpSec = S.store.get('sv_settings_sec');
+    if (jumpSec) { I.settingsTab = jumpSec; S.store.set('sv_settings_sec', null); }
     const SEC = SECS(A.config.admin); let cur = SEC.includes(I.settingsTab) ? I.settingsTab : 'General';
     v.innerHTML = `<div class="view-head"><h1>Settings</h1></div><div class="set-tabs" role="tablist"></div><div class="card set-sec" id="sb"></div>`;
     const tabs = $('.set-tabs', v); SEC.forEach((s) => { const b = h(`<button role="tab" aria-selected="${s === cur}">${s}</button>`); b.onclick = () => { I.settingsTab = cur = s; $$('button', tabs).forEach((x) => x.setAttribute('aria-selected', x === b)); draw(); }; tabs.append(b); });
     const draw = () => { I.dropdowns?.forEach?.((d) => d.close(false)); const sb = $('#sb', v); sb.replaceChildren(); sb.style.animation = 'none'; void sb.offsetWidth; sb.style.animation = ''; SECTIONS[cur](sb); };
     draw();
   };
+  const wireAbout = (root, inSettings) => {
+    const ub = $('#sv-about-upd', root);
+    if (ub) ub.onclick = async () => { ub.classList.add('loading'); try { const r = await S.api.post('/api/ytdlp/update'); say('success', 'Engine', r.message || 'Up to date'); } catch (e) { fail(e); } finally { ub.classList.remove('loading'); } };
+    const vp = $('#sv-ver-pill', root);
+    if (vp) {
+      let taps = 0, timer = null;
+      vp.onclick = () => {
+        taps++;
+        clearTimeout(timer);
+        timer = setTimeout(() => { taps = 0; }, 2500);
+        if (taps >= 5) {
+          taps = 0;
+          const next = !S.store.get('sv_dev_mode', false);
+          S.store.set('sv_dev_mode', next);
+          if (S.mobile && S.mobile.refreshDevLogPill) S.mobile.refreshDevLogPill();
+          say('success', 'Developer Mode', next ? 'Developer Mode enabled! Open Developer Logs in Settings.' : 'Developer Mode disabled.');
+          if (inSettings) I.route();
+        }
+      };
+    }
+  };
   const aboutHTML = () => {
     const isMob = !!(A.config.native || document.body.classList.contains('device-mobile'));
     const edition = A.config.native ? 'Mobile Edition' : S.env.electron ? 'Desktop Edition' : 'Web Edition';
     const modeLabel = A.config.native ? '100% On-Device (Private)' : A.config.local ? 'Local Engine' : 'Server-Side Processing';
-    const storageLoc = A.config.native ? 'Downloads / StreamVault' : (A.config.download_dir || 'Server storage');
+    const storageLoc = A.config.native ? (A.config.download_subdir_display || 'Downloads / StreamVault') : (A.config.download_dir || 'Server storage');
     const showKeys = !isMob && matchMedia('(pointer:fine)').matches;
     return `<div class="list" style="gap:14px">
       <div class="row" style="gap:14px;align-items:center">
         <span class="logo-mark" style="width:44px;height:44px;border-radius:12px;box-shadow:0 6px 20px color-mix(in srgb,var(--accent) 30%,transparent)"></span>
         <div class="grow">
-          <div class="row wrap" style="gap:8px;align-items:center"><h2 style="margin:0">StreamVault</h2><span class="badge live">v${esc(A.config.version || '3.0.0')} · ${edition}</span></div>
+          <div class="row wrap" style="gap:8px;align-items:center"><h2 style="margin:0">StreamVault</h2><span class="badge live" id="sv-ver-pill" style="cursor:pointer" title="Tap 5 times to toggle Developer Mode">v${esc(A.config.version || '3.3.0')} · ${edition}</span></div>
           <div class="dim" style="font-size:13px">Fast, private on-device media archiver</div>
         </div>
       </div>
@@ -133,8 +304,7 @@
   };
   views.about = (v) => {
     v.innerHTML = `<div class="view-head"><h1>About</h1></div><div class="card">${aboutHTML()}</div>`;
-    const ub = $('#sv-about-upd', v);
-    if (ub) ub.onclick = async () => { ub.classList.add('loading'); try { const r = await S.api.post('/api/ytdlp/update'); say('success', 'Engine', r.message || 'Up to date'); } catch (e) { fail(e); } finally { ub.classList.remove('loading'); } };
+    wireAbout(v, false);
   };
 
   /* ----- theme studio ----- */

@@ -54,12 +54,21 @@
     bar.id = 'sv-topbar';
     bar.innerHTML = `
       <div class="sv-tb-brand"><span class="logo-mark"></span><b>StreamVault</b></div>
-      <button type="button" id="sv-conn-pill" class="sv-conn-pill" aria-label="Connection status">
-        <span class="dot"></span><span class="sv-conn-txt">Checking…</span>
-      </button>`;
+      <div style="display:flex;align-items:center;gap:6px">
+        <button type="button" id="sv-devlog-pill" class="sv-conn-pill" style="display:${S.store.get('sv_dev_mode', false) ? 'inline-flex' : 'none'};padding:4px 9px;font-size:11px" title="Developer Logs" aria-label="Developer Logs">&gt;_ Logs</button>
+        <button type="button" id="sv-conn-pill" class="sv-conn-pill" aria-label="Connection status">
+          <span class="dot"></span><span class="sv-conn-txt">Checking…</span>
+        </button>
+      </div>`;
     document.body.prepend(bar);
     document.body.classList.add('has-sv-topbar');
 
+    document.getElementById('sv-devlog-pill').onclick = () => {
+      haptic('LIGHT');
+      S.store.set('sv_settings_sec', 'Developer Logs');
+      location.hash = 'settings';
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    };
     document.getElementById('sv-conn-pill').onclick = async () => {
       haptic('LIGHT');
       await pingAndUpdatePill(true);
@@ -212,6 +221,7 @@
 
   const lastNotifSig = {};
   function syncTaskNotification(t) {
+    if (S.native && S.native.active) return;
     if (!SVNotif || !SVNotif.updateTaskNotification || !t || !t.id) return;
     const sig = [t.status, Math.round(t.percent || 0), t.downloaded || 0, t.filepath || ''].join('|');
     if (lastNotifSig[t.id] === sig) return;
@@ -428,6 +438,14 @@
     setupGestures();
     savePrefs({});
 
+    if (SVNotif && SVNotif.addListener) {
+      SVNotif.addListener('nativeTaskUpdate', (snap) => {
+        if (S.native && S.native.onNativeUpdate) S.native.onNativeUpdate(snap);
+      });
+      SVNotif.addListener('devLog', (entry) => {
+        document.dispatchEvent(new CustomEvent('sv-devlog', { detail: entry }));
+      });
+    }
     if (SVNotif && SVNotif.requestNotificationPermission) {
       SVNotif.requestNotificationPermission().catch(() => {});
     }
@@ -452,6 +470,10 @@
     prefs,
     savePrefs,
     haptic,
+    refreshDevLogPill() {
+      const btn = document.getElementById('sv-devlog-pill');
+      if (btn) btn.style.display = S.store.get('sv_dev_mode', false) ? 'inline-flex' : 'none';
+    },
     toggleMuteTask(id) {
       const muted = { ...(prefs.mutedTasks || {}) };
       muted[id] = !muted[id];

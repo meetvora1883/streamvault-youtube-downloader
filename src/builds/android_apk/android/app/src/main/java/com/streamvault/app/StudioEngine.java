@@ -84,9 +84,14 @@ public class StudioEngine extends Plugin {
     }
 
     /** Turns ["-f","best","--no-playlist"] into yt-dlp options. */
-    private static void addArgs(YoutubeDLRequest req, JSArray args) throws Exception {
+    public static void addArgs(YoutubeDLRequest req, JSArray args) throws Exception {
         List<String> list = new ArrayList<>();
         if (args != null) for (int i = 0; i < args.length(); i++) list.add(args.getString(i));
+        addArgsList(req, list);
+    }
+
+    public static void addArgsList(YoutubeDLRequest req, List<String> list) {
+        if (list == null) return;
         for (int i = 0; i < list.size(); i++) {
             String a = list.get(i);
             if (a.startsWith("-") && i + 1 < list.size() && !list.get(i + 1).startsWith("-")) {
@@ -445,44 +450,168 @@ public class StudioEngine extends Plugin {
         return "application/octet-stream";
     }
 
+    public static String getSaveSubdir(android.content.Context ctx) {
+        String raw = ctx.getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                .getString("download_subdir", "StreamVault");
+        String cleaned = (raw == null ? "StreamVault" : raw).replace("\\", "/").replace("..", "").replaceAll("^/+|/+$", "").trim();
+        return cleaned.isEmpty() ? "StreamVault" : cleaned;
+    }
+
+    public static String saveFileToPublicDownloads(android.content.Context ctx, File src) throws Exception {
+        if (src == null || !src.isFile()) throw new Exception("The file no longer exists");
+        String subdir = getSaveSubdir(ctx);
+        String mimeType = mime(src.getName());
+        ContentResolver resolver = ctx.getContentResolver();
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, src.getName());
+        v.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + subdir);
+        Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+        if (uri == null) throw new Exception("Couldn't create the file in Downloads");
+        try (InputStream in = new FileInputStream(src); OutputStream out = resolver.openOutputStream(uri)) {
+            if (out == null) throw new Exception("Couldn't write to Downloads");
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        File publicFile = new File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            subdir + "/" + src.getName()
+        );
+        MediaScannerConnection.scanFile(ctx, new String[]{ publicFile.getAbsolutePath() }, new String[]{ mimeType }, null);
+        return "Downloads/" + subdir + "/" + src.getName();
+    }
+
     @PluginMethod
     public void saveToDownloads(final PluginCall call) {
         pool.execute(() -> {
             try {
                 File src = inside(call.getString("path"));
-                if (!src.isFile()) throw new Exception("The file no longer exists");
-                String mimeType = mime(src.getName());
-                ContentResolver resolver = getContext().getContentResolver();
-                ContentValues v = new ContentValues();
-                v.put(MediaStore.MediaColumns.DISPLAY_NAME, src.getName());
-                v.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
-                v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/StreamVault");
-                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
-                if (uri == null) throw new Exception("Couldn't create the file in Downloads");
-                try (InputStream in = new FileInputStream(src); OutputStream out = resolver.openOutputStream(uri)) {
-                    if (out == null) throw new Exception("Couldn't write to Downloads");
-                    byte[] buf = new byte[65536];
-                    int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                }
-                File publicFile = new File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "StreamVault/" + src.getName()
-                );
-                MediaScannerConnection.scanFile(
-                    getContext(),
-                    new String[]{ publicFile.getAbsolutePath() },
-                    new String[]{ mimeType },
-                    null
-                );
+                String loc = saveFileToPublicDownloads(getContext(), src);
                 JSObject o = new JSObject();
-                o.put("location", "Downloads/StreamVault/" + src.getName());
-                o.put("uri", uri.toString());
+                o.put("location", loc);
                 call.resolve(o);
             } catch (Exception e) {
                 call.reject(message(e));
             }
         });
+    }
+
+    @PluginMethod
+    public void getDownloadSubdir(PluginCall call) {
+        String sub = getSaveSubdir(getContext());
+        JSObject o = new JSObject();
+        o.put("subdir", sub);
+        o.put("display", "Downloads/" + sub);
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void setDownloadSubdir(PluginCall call) {
+        String raw = call.getString("subdir", "StreamVault");
+        String cleaned = (raw == null ? "StreamVault" : raw).replace("\\", "/").replace("..", "").replaceAll("^/+|/+$", "").trim();
+        if (cleaned.isEmpty()) cleaned = "StreamVault";
+        getContext().getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                .edit().putString("download_subdir", cleaned).apply();
+        JSObject o = new JSObject();
+        o.put("subdir", cleaned);
+        o.put("display", "Downloads/" + cleaned);
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void enqueueNativeDownload(PluginCall call) {
+        try {
+            DownloadForegroundService.enqueueNativeDownload(getContext(), call.getData());
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+
+    @PluginMethod
+    public void pauseNativeTask(PluginCall call) {
+        String id = call.getString("id");
+        if (id != null) DownloadForegroundService.pauseNativeTask(getContext(), id);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void resumeNativeTask(PluginCall call) {
+        String id = call.getString("id");
+        if (id != null) DownloadForegroundService.resumeNativeTask(getContext(), id);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void cancelNativeTask(PluginCall call) {
+        String id = call.getString("id");
+        if (id != null) DownloadForegroundService.cancelNativeTask(getContext(), id);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getNativeTasks(PluginCall call) {
+        JSObject o = new JSObject();
+        o.put("tasks", DownloadForegroundService.getPersistedTasksArray(getContext()));
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void getDevLogs(PluginCall call) {
+        JSObject o = new JSObject();
+        o.put("logs", DownloadForegroundService.getDevLogsArray(getContext()));
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void clearDevLogs(PluginCall call) {
+        DownloadForegroundService.clearDevLogs(getContext());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void saveDevLogsToDownloads(final PluginCall call) {
+        pool.execute(() -> {
+            try {
+                String txt = DownloadForegroundService.formatDevLogsText(getContext());
+                String subdir = getSaveSubdir(getContext());
+                String fname = "streamvault-dev-" + System.currentTimeMillis() + ".log";
+                ContentResolver resolver = getContext().getContentResolver();
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.MediaColumns.DISPLAY_NAME, fname);
+                v.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + subdir);
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+                if (uri == null) throw new Exception("Couldn't create log file in Downloads");
+                try (OutputStream out = resolver.openOutputStream(uri)) {
+                    if (out == null) throw new Exception("Couldn't write log file");
+                    out.write(txt.getBytes(StandardCharsets.UTF_8));
+                }
+                JSObject o = new JSObject();
+                o.put("location", "Downloads/" + subdir + "/" + fname);
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(message(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setWorkingClient(PluginCall call) {
+        String c = call.getString("client", "");
+        getContext().getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                .edit().putString("sv_working_client", c).apply();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getWorkingClient(PluginCall call) {
+        String c = getContext().getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                .getString("sv_working_client", "");
+        JSObject o = new JSObject();
+        o.put("client", c);
+        call.resolve(o);
     }
 
     @PluginMethod
