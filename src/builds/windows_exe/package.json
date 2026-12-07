@@ -1,6 +1,6 @@
 {
   "name": "streamvault",
-  "version": "3.6.0",
+  "version": "3.10.0",
   "description": "StreamVault desktop app",
   "main": "main.js",
   "author": "StreamVault",
