@@ -127,39 +127,110 @@
     }
   }
 
-  /* ---------- Battery Optimization Warning Banner ---------- */
-  async function checkBatteryBanner() {
-    if (!SVNotif || !SVNotif.checkBatteryOptimization) return;
-    if (S.store.get('sv_bat_dismissed', false)) return;
+  /* ---------- Persistent Battery Optimization Manager ---------- */
+  const BAT_DISMISS_KEY = 'sv_bat_dismissed';
+  const batteryState = {
+    status: 'unknown', // 'enabled' (optimization active), 'dismissed', 'disabled' (ignoring optimizations)
+    ignoring: true,
+    isPowerSaveMode: false,
+    manufacturer: '',
+    model: '',
+    sdk: 0,
+    checkedAt: 0,
+  };
+
+  function getOrCreateBatteryHost() {
+    let host = document.getElementById('sv-bat-host');
+    if (host) return host;
+    host = document.createElement('div');
+    host.id = 'sv-bat-host';
+    host.className = 'sv-bat-host';
+    const appEl = document.getElementById('app');
+    if (appEl && appEl.parentNode) appEl.parentNode.insertBefore(host, appEl);
+    else document.body.prepend(host);
+    return host;
+  }
+
+  function renderBatteryBanner() {
+    const existing = document.getElementById('sv-bat-banner');
+    const shouldShow = batteryState.status === 'enabled' && !document.body.classList.contains('sv-booting');
+    if (!shouldShow) {
+      if (existing) existing.remove();
+      document.body.classList.remove('has-sv-bat-banner');
+      return;
+    }
+    const host = getOrCreateBatteryHost();
+    if (existing && existing.parentNode === host) {
+      document.body.classList.add('has-sv-bat-banner');
+      return;
+    }
+    if (existing) existing.remove();
+    const b = document.createElement('div');
+    b.id = 'sv-bat-banner';
+    b.className = 'sv-bat-banner';
+    b.setAttribute('role', 'status');
+    b.innerHTML = `
+      <div class="sv-bat-msg">
+        <b>Background downloads may pause</b>
+        <span>Disable battery optimization so Android is less likely to throttle downloads when the screen is off.</span>
+      </div>
+      <div class="sv-bat-acts">
+        <button type="button" class="btn sm primary" id="sv-bat-allow">Allow</button>
+        <button type="button" class="btn sm ghost" id="sv-bat-hide">Dismiss</button>
+      </div>`;
+    host.appendChild(b);
+    document.body.classList.add('has-sv-bat-banner');
+    document.getElementById('sv-bat-allow').onclick = () => {
+      haptic('LIGHT');
+      if (SVNotif && SVNotif.openBatteryOptimizationSettings) {
+        SVNotif.openBatteryOptimizationSettings().catch(() => {});
+      }
+    };
+    document.getElementById('sv-bat-hide').onclick = () => {
+      haptic('LIGHT');
+      S.store.set(BAT_DISMISS_KEY, true);
+      batteryState.status = 'dismissed';
+      renderBatteryBanner();
+      document.dispatchEvent(new CustomEvent('sv-bat-changed', { detail: { ...batteryState } }));
+    };
+  }
+
+  async function refreshBatteryOptimization() {
+    if (!SVNotif || !SVNotif.checkBatteryOptimization) return { ...batteryState };
     try {
       const res = await SVNotif.checkBatteryOptimization();
-      if (res && res.ignoring === false) {
-        const main = document.getElementById('main');
-        if (!main || document.getElementById('sv-bat-banner')) return;
-        const b = document.createElement('div');
-        b.id = 'sv-bat-banner';
-        b.className = 'sv-bat-banner';
-        b.innerHTML = `
-          <div class="sv-bat-msg">
-            <b>Background downloads may pause</b>
-            <span>Disable battery optimization so StreamVault keeps downloading when the screen is off.</span>
-          </div>
-          <div class="sv-bat-acts">
-            <button type="button" class="btn sm primary" id="sv-bat-allow">Allow</button>
-            <button type="button" class="btn sm ghost" id="sv-bat-hide">Dismiss</button>
-          </div>`;
-        main.prepend(b);
-        document.getElementById('sv-bat-allow').onclick = () => {
-          haptic('LIGHT');
-          SVNotif.openBatteryOptimizationSettings().catch(() => {});
-          b.remove();
-        };
-        document.getElementById('sv-bat-hide').onclick = () => {
-          S.store.set('sv_bat_dismissed', true);
-          b.remove();
-        };
+      const ignoring = !!(res && res.ignoring);
+      batteryState.ignoring = ignoring;
+      batteryState.isPowerSaveMode = !!(res && res.isPowerSaveMode);
+      batteryState.manufacturer = (res && res.manufacturer) || '';
+      batteryState.model = (res && res.model) || '';
+      batteryState.sdk = (res && res.sdk) || 0;
+      batteryState.checkedAt = Date.now();
+      if (ignoring) {
+        batteryState.status = 'disabled';
+      } else if (S.store.get(BAT_DISMISS_KEY, false)) {
+        batteryState.status = 'dismissed';
+      } else {
+        batteryState.status = 'enabled';
       }
+      renderBatteryBanner();
+      document.dispatchEvent(new CustomEvent('sv-bat-changed', { detail: { ...batteryState } }));
     } catch {}
+    return { ...batteryState };
+  }
+
+  function initBatteryLifecycle() {
+    refreshBatteryOptimization();
+    const CapApp = window.Capacitor?.Plugins?.App;
+    if (CapApp && CapApp.addListener) {
+      CapApp.addListener('appStateChange', (state) => {
+        if (state && state.isActive) refreshBatteryOptimization();
+      });
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshBatteryOptimization();
+    });
+    document.addEventListener('sv-boot-state', () => renderBatteryBanner());
   }
 
   /* ---------- Floating Clipboard YouTube Link Pill ---------- */
@@ -444,7 +515,7 @@
     if (SVNotif && SVNotif.requestNotificationPermission) {
       SVNotif.requestNotificationPermission().catch(() => {});
     }
-    checkBatteryBanner();
+    initBatteryLifecycle();
 
     if (SVNotif && SVNotif.getPendingLaunchData) {
       try {
@@ -466,6 +537,15 @@
     getPrefs() { return { ...prefs }; },
     savePrefs,
     haptic,
+    battery: {
+      refresh: refreshBatteryOptimization,
+      getState: () => ({ ...batteryState }),
+      openSettings: () => (SVNotif && SVNotif.openBatteryOptimizationSettings ? SVNotif.openBatteryOptimizationSettings() : Promise.resolve()),
+      resetDismissed: () => {
+        S.store.set(BAT_DISMISS_KEY, false);
+        return refreshBatteryOptimization();
+      },
+    },
     refreshDevLogPill() {
       const btn = document.getElementById('sv-devlog-pill');
       if (btn) btn.style.display = S.store.get('sv_dev_mode', false) ? 'inline-flex' : 'none';

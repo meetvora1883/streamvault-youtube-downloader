@@ -135,6 +135,31 @@ edit(path.join(appDir, 'build.gradle'), (s) => {
   if (!s.includes('androidx.documentfile:documentfile')) {
     s = s.replace(/dependencies\s*\{/, (m) => `${m}\n    implementation "androidx.documentfile:documentfile:1.0.1"`);
   }
+  if (!s.includes('androidx.core:core-splashscreen')) {
+    s = s.replace(/dependencies\s*\{/, (m) => `${m}\n    implementation "androidx.core:core-splashscreen:1.0.1"`);
+  }
+  return s;
+});
+
+// 4b. Patch styles.xml for dark splash screen (#070A10) with zero white flash
+edit(path.join(resDir, 'values', 'styles.xml'), (s) => {
+  if (!s.includes('windowSplashScreenBackground')) {
+    s = s.replace(
+      /<style name="AppTheme\.NoActionBarLaunch"[^>]*>[\s\S]*?<\/style>/,
+      `<style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">\n` +
+      `        <item name="windowSplashScreenBackground">#070A10</item>\n` +
+      `        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>\n` +
+      `        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>\n` +
+      `        <item name="android:background">#070A10</item>\n` +
+      `    </style>`
+    );
+  }
+  if (!s.includes('android:windowBackground')) {
+    s = s.replace(
+      /<style name="AppTheme\.NoActionBar"[^>]*>/,
+      `$&\n        <item name="android:windowBackground">#070A10</item>`
+    );
+  }
   return s;
 });
 

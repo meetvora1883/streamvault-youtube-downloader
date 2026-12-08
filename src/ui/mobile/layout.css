@@ -46,10 +46,13 @@
 .sv-conn-pill .dot.on{background:var(--success,#10b981)}
 .sv-conn-pill .dot.off{background:var(--error,#ef4444)}
 
+.sv-bat-host{position:relative;z-index:94;padding:10px 14px 0}
+.sv-bat-host:empty{display:none}
+body.sv-booting .sv-bat-host{display:none}
 .sv-bat-banner{
   display:flex;flex-direction:column;gap:10px;padding:12px 14px;
   border-radius:var(--radius,12px);border:1px solid rgba(245,158,11,.35);
-  background:rgba(245,158,11,.1);margin-bottom:12px;
+  background:rgba(245,158,11,.12);
 }
 .sv-bat-msg{display:flex;flex-direction:column;gap:2px;font-size:12.5px}
 .sv-bat-acts{display:flex;gap:8px;justify-content:flex-end}

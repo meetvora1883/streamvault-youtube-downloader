@@ -287,13 +287,26 @@ public class StreamVaultNotificationPlugin extends Plugin {
     @PluginMethod
     public void checkBatteryOptimization(PluginCall call) {
         boolean ignoring = true;
+        boolean powerSave = false;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
-            if (pm != null) ignoring = pm.isIgnoringBatteryOptimizations(getContext().getPackageName());
+            if (pm != null) {
+                ignoring = pm.isIgnoringBatteryOptimizations(getContext().getPackageName());
+                powerSave = pm.isPowerSaveMode();
+            }
         }
         JSObject r = new JSObject();
         r.put("ignoring", ignoring);
+        r.put("isPowerSaveMode", powerSave);
+        r.put("manufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "");
+        r.put("model", Build.MODEL != null ? Build.MODEL : "");
+        r.put("sdk", Build.VERSION.SDK_INT);
         call.resolve(r);
+    }
+
+    @PluginMethod
+    public void openBatterySettings(PluginCall call) {
+        openBatteryOptimizationSettings(call);
     }
 
     @PluginMethod

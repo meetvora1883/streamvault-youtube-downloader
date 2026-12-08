@@ -118,10 +118,45 @@
         };
         const batBtn = h('<button type="button" class="btn secondary">Battery Settings</button>');
         batBtn.onclick = () => {
-          const SVNotif = window.Capacitor?.Plugins?.StreamVaultNotification;
-          if (SVNotif && SVNotif.openBatterySettings) SVNotif.openBatterySettings().catch(() => {});
-          else say('info', 'Battery Optimization', 'Allow StreamVault to run in the background in Android Settings.');
+          if (S.mobile && S.mobile.battery) S.mobile.battery.openSettings().catch(() => {});
+          else {
+            const SVNotif = window.Capacitor?.Plugins?.StreamVaultNotification;
+            if (SVNotif && SVNotif.openBatteryOptimizationSettings) SVNotif.openBatteryOptimizationSettings().catch(() => {});
+            else if (SVNotif && SVNotif.openBatterySettings) SVNotif.openBatterySettings().catch(() => {});
+            else say('info', 'Battery Optimization', 'Allow StreamVault to run in the background in Android Settings.');
+          }
         };
+        const batDiag = h('<div class="set-row" id="mn_bat_diag"><div><div>Battery &amp; OEM Background Diagnostics <span class="badge" id="mn_bat_badge">Checking…</span></div><div class="d" id="mn_bat_desc">Checking Android battery optimization status…</div></div><div class="ctl" style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn sm secondary" id="mn_bat_recheck">Re-check</button><button type="button" class="btn sm ghost" id="mn_bat_show_banner" style="display:none">Show Banner</button></div></div>');
+        const renderBatDiag = (st) => {
+          if (!batDiag.isConnected && !box.contains(batDiag)) return;
+          const badge = $('#mn_bat_badge', batDiag);
+          const desc = $('#mn_bat_desc', batDiag);
+          const showBtn = $('#mn_bat_show_banner', batDiag);
+          const dev = [st.manufacturer, st.model].filter(Boolean).join(' ');
+          const oemNote = dev ? ` Device: ${dev}${st.isPowerSaveMode ? ' · Power Saver ON' : ''}.` : '';
+          if (st.ignoring) {
+            badge.textContent = 'Unrestricted';
+            badge.className = 'badge ok';
+            desc.textContent = `Battery optimization is disabled for StreamVault.${oemNote} Note: some OEMs (Xiaomi, Samsung, OnePlus, Vivo, Oppo) also enforce separate Autostart or Sleeping Apps rules.`;
+            showBtn.style.display = 'none';
+          } else {
+            badge.textContent = st.status === 'dismissed' ? 'Optimized (Banner Dismissed)' : 'Optimized (Restricted)';
+            badge.className = 'badge warn';
+            desc.textContent = `Android battery optimization is active and may throttle background downloads or Doze wakeups.${oemNote}`;
+            showBtn.style.display = st.status === 'dismissed' ? '' : 'none';
+          }
+        };
+        $('#mn_bat_recheck', batDiag).onclick = () => {
+          if (S.mobile && S.mobile.battery) S.mobile.battery.refresh().then(renderBatDiag);
+        };
+        $('#mn_bat_show_banner', batDiag).onclick = () => {
+          if (S.mobile && S.mobile.battery) S.mobile.battery.resetDismissed().then(renderBatDiag);
+        };
+        const onBatChanged = (e) => { if (batDiag.isConnected) renderBatDiag(e.detail || {}); };
+        document.addEventListener('sv-bat-changed', onBatChanged);
+        if (S.mobile && S.mobile.battery) {
+          S.mobile.battery.refresh().then(renderBatDiag);
+        }
         const permRow = h('<div class="set-row" id="mn_perm_row" style="display:none"><div><div>Android Notification Permission</div><div class="d" id="mn_perm_desc">Permission is denied in Android system settings. Your saved preference is preserved.</div></div><div class="ctl"><button type="button" class="btn sm primary" id="mn_perm_btn">Grant Permission</button></div></div>');
         const SVNotif = window.Capacitor?.Plugins?.StreamVaultNotification;
         if (SVNotif && SVNotif.getNotificationStatus) {
@@ -142,7 +177,8 @@
           row('Live Shade Preview', 'Push a sample notification card to test the selected style.', prevBtn),
           row('Notification Privacy Mode', 'Hide video titles and thumbnails on the lock screen.', mobTog('mn_priv', 'privacyMode', !!mp.privacyMode)),
           row('Wi-Fi Only Downloads', 'Auto-pause active downloads when switching to cellular data.', mobTog('mn_wifi', 'wifiOnly', !!mp.wifiOnly)),
-          row('Battery Optimization', 'Prevent Android from killing background downloads.', batBtn)
+          row('Battery Optimization', 'Exempt StreamVault from Android battery optimization for reliable background downloads.', batBtn),
+          batDiag
         );
         b.append(box);
         return;

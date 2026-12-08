@@ -44,6 +44,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -54,6 +57,7 @@ import java.util.regex.Pattern;
 public class DownloadForegroundService extends Service {
     public static final String PREFS_NAME = "streamvault_prefs";
     public static final String KEY_TASKS_JSON = "active_tasks_json";
+    public static final String KEY_PAYLOADS_JSON = "active_payloads_json";
 
     public static final String CHANNEL_ACTIVE = "streamvault_active_downloads";
     public static final String CHANNEL_COMPLETED = "streamvault_completed_downloads";
@@ -75,9 +79,14 @@ public class DownloadForegroundService extends Service {
 
     private static final Map<String, TaskSnapshot> TASKS = new LinkedHashMap<>();
     private static final Map<String, JSONObject> PAYLOADS = new ConcurrentHashMap<>();
+    private static final Set<String> ACTIVE_IDS = ConcurrentHashMap.newKeySet();
     private static final Set<String> PAUSED_IDS = ConcurrentHashMap.newKeySet();
     private static final Set<String> CANCELLED_IDS = ConcurrentHashMap.newKeySet();
     private static final ExecutorService BG_RUNNER = Executors.newCachedThreadPool();
+    private static final ScheduledExecutorService WAKE_RENEWER = Executors.newSingleThreadScheduledExecutor();
+    private static final long WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L;
+    private static final long WAKE_LOCK_RENEW_MS = 8 * 60 * 1000L;
+    private static ScheduledFuture<?> wakeRenewFuture;
     private static final String KEY_DEV_LOGS = "dev_logs_json";
     private static int completedCountSession = 0;
     private static long completedBytesSession = 0L;
@@ -219,19 +228,62 @@ public class DownloadForegroundService extends Service {
 
     private static synchronized void acquireWakeLock(Context ctx) {
         try {
-            if (wakeLock == null) {
+            if (wakeLock == null && ctx != null) {
                 PowerManager pm = (PowerManager) ctx.getApplicationContext().getSystemService(Context.POWER_SERVICE);
                 if (pm != null) {
                     wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "StreamVault::DownloadWakeLock");
+                    wakeLock.setReferenceCounted(false);
                 }
             }
-            if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire(30 * 60 * 1000L);
+            if (wakeLock != null) {
+                wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+            }
+            if (wakeRenewFuture == null || wakeRenewFuture.isCancelled() || wakeRenewFuture.isDone()) {
+                wakeRenewFuture = WAKE_RENEWER.scheduleAtFixedRate(
+                        DownloadForegroundService::renewWakeLockIfActive,
+                        WAKE_LOCK_RENEW_MS,
+                        WAKE_LOCK_RENEW_MS,
+                        TimeUnit.MILLISECONDS
+                );
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static synchronized void renewWakeLockIfActive() {
+        try {
+            if (hasAnyOngoing() || !ACTIVE_IDS.isEmpty()) {
+                if (wakeLock != null) {
+                    wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS);
+                }
+            } else {
+                releaseWakeLockIfIdle();
+            }
         } catch (Exception ignored) {}
     }
 
     private static synchronized void releaseWakeLockIfIdle() {
         try {
-            if (!hasAnyOngoing() && wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+            if (!hasAnyOngoing() && ACTIVE_IDS.isEmpty()) {
+                if (wakeRenewFuture != null) {
+                    wakeRenewFuture.cancel(false);
+                    wakeRenewFuture = null;
+                }
+                if (wakeLock != null && wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static synchronized void forceReleaseWakeLock() {
+        try {
+            if (wakeRenewFuture != null) {
+                wakeRenewFuture.cancel(false);
+                wakeRenewFuture = null;
+            }
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
         } catch (Exception ignored) {}
     }
 
@@ -337,18 +389,43 @@ public class DownloadForegroundService extends Service {
         }
     }
 
+    private static void persistPayloads(Context ctx) {
+        try {
+            JSONObject root = new JSONObject();
+            for (Map.Entry<String, JSONObject> e : PAYLOADS.entrySet()) {
+                root.put(e.getKey(), e.getValue());
+            }
+            ctx.getApplicationContext()
+                    .getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_PAYLOADS_JSON, root.toString())
+                    .apply();
+        } catch (Exception ignored) {}
+    }
+
     public static void enqueueNativeDownload(Context ctx, JSONObject payload) {
         if (payload == null) return;
         final Context appCtx = ctx.getApplicationContext();
         final String id = payload.optString("id", "");
         if (id.isEmpty()) return;
+        if (!ACTIVE_IDS.add(id)) {
+            return;
+        }
         PAYLOADS.put(id, payload);
+        persistPayloads(appCtx);
         PAUSED_IDS.remove(id);
         CANCELLED_IDS.remove(id);
         acquireWakeLock(appCtx);
 
         final long t0 = SystemClock.elapsedRealtime();
-        BG_RUNNER.execute(() -> runNativeTask(appCtx, payload, t0));
+        BG_RUNNER.execute(() -> {
+            try {
+                runNativeTask(appCtx, payload, t0);
+            } finally {
+                ACTIVE_IDS.remove(id);
+                releaseWakeLockIfIdle();
+            }
+        });
 
         TaskSnapshot initSnap = TaskSnapshot.fromJson(payload);
         initSnap.status = "DOWNLOADING";
@@ -578,9 +655,12 @@ public class DownloadForegroundService extends Service {
         if (intent == null) {
             // START_STICKY recovery
             if (hasAnyOngoing()) {
+                acquireWakeLock(this);
                 ensureForegroundWithFallback();
                 rerenderAllOngoing();
+                recoverInterruptedTasks();
             } else {
+                releaseWakeLockIfIdle();
                 stopSelf();
             }
             return START_STICKY;
@@ -1062,7 +1142,18 @@ public class DownloadForegroundService extends Service {
 
     private void restorePersistedTasks() {
         try {
-            String raw = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getString(KEY_TASKS_JSON, "");
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+            String rawPayloads = prefs.getString(KEY_PAYLOADS_JSON, "");
+            if (rawPayloads != null && !rawPayloads.isEmpty()) {
+                JSONObject pRoot = new JSONObject(rawPayloads);
+                Iterator<String> pKeys = pRoot.keys();
+                while (pKeys.hasNext()) {
+                    String pk = pKeys.next();
+                    JSONObject pObj = pRoot.optJSONObject(pk);
+                    if (pObj != null) PAYLOADS.putIfAbsent(pk, pObj);
+                }
+            }
+            String raw = prefs.getString(KEY_TASKS_JSON, "");
             if (raw == null || raw.isEmpty()) return;
             JSONObject root = new JSONObject(raw);
             synchronized (TASKS) {
@@ -1074,6 +1165,27 @@ public class DownloadForegroundService extends Service {
                 }
             }
         } catch (Exception ignored) {}
+    }
+
+    private void recoverInterruptedTasks() {
+        List<TaskSnapshot> snapshotList;
+        synchronized (TASKS) {
+            snapshotList = new ArrayList<>(TASKS.values());
+        }
+        for (TaskSnapshot t : snapshotList) {
+            if (t == null || !t.isOngoing()) continue;
+            if (ACTIVE_IDS.contains(t.id) || PAUSED_IDS.contains(t.id) || CANCELLED_IDS.contains(t.id)) continue;
+            JSONObject payload = PAYLOADS.get(t.id);
+            if (payload != null) {
+                enqueueNativeDownload(this, payload);
+            } else {
+                t.status = "PAUSED";
+                t.stage = "Interrupted — tap Resume";
+                t.speed = 0;
+                updateTask(this, t.toJson());
+                StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(t.toJson());
+            }
+        }
     }
 
     private void registerNetworkMonitor() {
@@ -1116,6 +1228,7 @@ public class DownloadForegroundService extends Service {
         if (cm != null && netCallback != null) {
             try { cm.unregisterNetworkCallback(netCallback); } catch (Exception ignored) {}
         }
+        forceReleaseWakeLock();
         renderPool.shutdownNow();
     }
 

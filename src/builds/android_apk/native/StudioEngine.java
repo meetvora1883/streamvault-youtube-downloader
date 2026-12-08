@@ -279,18 +279,40 @@ public class StudioEngine extends Plugin {
         return res;
     }
 
+    private long initYtdlpMs = 0L;
+    private long initFfmpegMs = 0L;
+    private long initAria2cMs = 0L;
+    private boolean ffmpegReady = false;
+    private boolean aria2cReady = false;
+
     @PluginMethod
     public void init(final PluginCall call) {
         pool.execute(() -> {
             engineLock.writeLock().lock();
             try {
+                long totalStart = System.currentTimeMillis();
                 Application app = (Application) getContext().getApplicationContext();
                 if (!ready) {
+                    long t = System.currentTimeMillis();
                     YoutubeDL.getInstance().init(app);
+                    initYtdlpMs = System.currentTimeMillis() - t;
+
+                    t = System.currentTimeMillis();
                     FFmpeg.getInstance().init(app);
-                    try { Aria2c.getInstance().init(app); } catch (Throwable ignored) {}
+                    initFfmpegMs = System.currentTimeMillis() - t;
+                    ffmpegReady = true;
+
+                    t = System.currentTimeMillis();
+                    try {
+                        Aria2c.getInstance().init(app);
+                        aria2cReady = true;
+                    } catch (Throwable ignored) {
+                        aria2cReady = false;
+                    }
+                    initAria2cMs = System.currentTimeMillis() - t;
                     ready = true;
                 }
+                long cookiesStart = System.currentTimeMillis();
                 android.content.SharedPreferences prefs = getContext()
                         .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE);
                 String acctEmail = prefs.getString("selected_google_email", "");
@@ -303,11 +325,19 @@ public class StudioEngine extends Plugin {
                         }
                     }
                 }
+                long cookiesMs = System.currentTimeMillis() - cookiesStart;
                 boolean hasQjs = false;
                 try {
                     File qjs = new File(app.getApplicationInfo().nativeLibraryDir, "libqjs.so");
                     hasQjs = qjs.isFile();
                 } catch (Throwable ignored) {}
+                JSObject timings = new JSObject();
+                timings.put("ytdlpMs", initYtdlpMs);
+                timings.put("ffmpegMs", initFfmpegMs);
+                timings.put("aria2cMs", initAria2cMs);
+                timings.put("cookiesMs", cookiesMs);
+                timings.put("totalMs", System.currentTimeMillis() - totalStart);
+
                 JSObject r = new JSObject();
                 r.put("downloadDir", downloadDir().getAbsolutePath());
                 r.put("cookies", cookieFile().exists() && cookieFile().length() > 30);
@@ -317,6 +347,9 @@ public class StudioEngine extends Plugin {
                 r.put("encrypted", encryptedSessionFile(getContext()).isFile());
                 r.put("ytdlpVersion", currentVersion(app));
                 r.put("jsRuntime", hasQjs);
+                r.put("ffmpegReady", ffmpegReady);
+                r.put("aria2cReady", aria2cReady);
+                r.put("timings", timings);
                 call.resolve(r);
             } catch (Throwable e) {
                 call.reject(message(e));

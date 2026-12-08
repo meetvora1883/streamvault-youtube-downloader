@@ -405,7 +405,7 @@
         if (wc && wc.client) { engine.workingClient = wc.client; sv('working_client', wc.client); }
       }
     } catch { }
-    engine = { ...engine, downloadDir: r.downloadDir, downloadSubdir: subdirInfo.subdir || 'StreamVault', downloadSubdirDisplay: subdirInfo.display || 'Downloads/StreamVault', cookies: !!r.cookies, accountEmail: r.accountEmail || '', lastVerified: r.lastVerified || 0, cookiesPath: r.cookiesPath, ytdlp: r.ytdlpVersion || engine.ytdlp, jsRuntime: !!r.jsRuntime };
+    engine = { ...engine, downloadDir: r.downloadDir, downloadSubdir: subdirInfo.subdir || 'StreamVault', downloadSubdirDisplay: subdirInfo.display || 'Downloads/StreamVault', cookies: !!r.cookies, accountEmail: r.accountEmail || '', lastVerified: r.lastVerified || 0, cookiesPath: r.cookiesPath, ytdlp: r.ytdlpVersion || engine.ytdlp, jsRuntime: !!r.jsRuntime, ffmpegReady: r.ffmpegReady !== false, aria2cReady: !!r.aria2cReady, timings: r.timings || {} };
     try {
       if (plugin.getNativeTasks) {
         const res = await plugin.getNativeTasks();
