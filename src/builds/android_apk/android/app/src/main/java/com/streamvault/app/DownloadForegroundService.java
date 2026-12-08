@@ -579,7 +579,7 @@ public class DownloadForegroundService extends Service {
                 }
                 File f = !fp.isEmpty() ? new File(fp) : null;
                 if (f != null && f.isFile()) {
-                    String pubLoc = StudioEngine.saveFileToPublicDownloads(ctx, f);
+                    String pubLoc = StudioEngine.saveFileToDestination(ctx, f);
                     snap.status = "COMPLETED";
                     snap.percent = 100;
                     snap.filepath = f.getAbsolutePath();
@@ -714,13 +714,22 @@ public class DownloadForegroundService extends Service {
         }
 
         final TaskSnapshot snap = merged;
+        final boolean notifEnabled = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getBoolean("notificationsEnabled",
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean("notifEnabled", true));
         renderPool.execute(() -> {
-            Notification n = buildTaskNotification(snap);
             int nid = notifIdFor(snap.id);
-            if (snap.isOngoing() && !isForeground) {
-                startFgCompat(nid, n);
-            } else if (nm != null) {
-                nm.notify(nid, n);
+            if (!notifEnabled) {
+                if (!snap.isOngoing() && nm != null) {
+                    nm.cancel(nid);
+                }
+            } else {
+                Notification n = buildTaskNotification(snap);
+                if (snap.isOngoing() && !isForeground) {
+                    startFgCompat(nid, n);
+                } else if (nm != null) {
+                    nm.notify(nid, n);
+                }
             }
             if (!snap.isOngoing()) {
                 ThumbnailProcessor.clearThumbnailCache(this, snap.id);
@@ -927,6 +936,13 @@ public class DownloadForegroundService extends Service {
             activeCount = TASKS.size();
         }
         if (nm == null) return;
+        boolean notifEnabled = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getBoolean("notificationsEnabled",
+                        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean("notifEnabled", true));
+        if (!notifEnabled) {
+            if (activeCount == 0) nm.cancel(SUMMARY_ID);
+            return;
+        }
         if (activeCount < 2 && completedCountSession < 2) {
             nm.cancel(SUMMARY_ID);
             return;
@@ -997,6 +1013,9 @@ public class DownloadForegroundService extends Service {
             return sizePart + "  •  " + spdPart + (etaPart.isEmpty() ? "" : "  •  " + etaPart);
         }
         if ("COMPLETED".equals(t.status)) {
+            if ("saf".equals(StudioEngine.getStorageMode(this))) {
+                return "Saved to Custom Android Folder";
+            }
             String sub = StudioEngine.getSaveSubdir(this);
             return sub.isEmpty() ? "Saved to Downloads" : ("Saved to Downloads/" + sub);
         }

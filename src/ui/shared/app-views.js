@@ -122,8 +122,22 @@
           if (SVNotif && SVNotif.openBatterySettings) SVNotif.openBatterySettings().catch(() => {});
           else say('info', 'Battery Optimization', 'Allow StreamVault to run in the background in Android Settings.');
         };
+        const permRow = h('<div class="set-row" id="mn_perm_row" style="display:none"><div><div>Android Notification Permission</div><div class="d" id="mn_perm_desc">Permission is denied in Android system settings. Your saved preference is preserved.</div></div><div class="ctl"><button type="button" class="btn sm primary" id="mn_perm_btn">Grant Permission</button></div></div>');
+        const SVNotif = window.Capacitor?.Plugins?.StreamVaultNotification;
+        if (SVNotif && SVNotif.getNotificationStatus) {
+          SVNotif.getNotificationStatus().then((st) => {
+            if (st && !st.granted && permRow.isConnected) {
+              permRow.style.display = '';
+              $('#mn_perm_btn', permRow).onclick = () => {
+                if (SVNotif.openNotificationSettings) SVNotif.openNotificationSettings().catch(() => {});
+                else if (SVNotif.requestNotificationPermission) SVNotif.requestNotificationPermission().catch(() => {});
+              };
+            }
+          }).catch(() => {});
+        }
         box.append(
-          row('Download Notifications', 'Show active, completed, and error download notification cards.', mobTog('mn_en', 'notifEnabled', mp.notifEnabled !== false)),
+          permRow,
+          row('Download Notifications', 'Show optional active, completed, and error download cards. Required foreground notification stays minimal when off.', mobTog('mn_en', 'notifEnabled', mp.notifEnabled !== false)),
           row('Notification View Style', 'Choose how StreamVault notification cards appear in your shade.', styleSel),
           row('Live Shade Preview', 'Push a sample notification card to test the selected style.', prevBtn),
           row('Notification Privacy Mode', 'Hide video titles and thumbnails on the lock screen.', mobTog('mn_priv', 'privacyMode', !!mp.privacyMode)),
@@ -148,7 +162,135 @@
       );
       b.append(box);
     },
-    Download: (b) => { b.append(row('Output filename template', 'yt-dlp template, relative to the download folder.', txt('output_template')), row('Allow playlists', 'When off, only the single video is downloaded.', tog('playlist')), row('Embed thumbnail', 'JPEG cover art in MP4, MKV, MP3 and M4A.', tog('embed_thumbnail')), row('Embed metadata', 'Title, artist and channel via FFmpeg.', tog('embed_metadata'))); },
+    Download: (b) => {
+      const VARS = [
+        ['Basic', '%(title)s', 'Video title'], ['Basic', '%(fulltitle)s', 'Full original title'],
+        ['Basic', '%(id)s', 'Video ID'], ['Basic', '%(display_id)s', 'Display ID'],
+        ['Basic', '%(ext)s', 'File extension'], ['Basic', '%(alt_title)s', 'Alternate title'],
+        ['Video', '%(resolution)s', 'Resolution (e.g. 2160p)'], ['Video', '%(width)s', 'Video width (px)'],
+        ['Video', '%(height)s', 'Video height (px)'], ['Video', '%(fps)s', 'Frame rate (FPS)'],
+        ['Video', '%(format_id)s', 'Selected format ID'], ['Video', '%(format)s', 'Format description'],
+        ['Video', '%(duration)s', 'Duration (seconds)'], ['Video', '%(duration_string)s', 'Formatted duration'],
+        ['Channel', '%(uploader)s', 'Uploader name'], ['Channel', '%(uploader_id)s', 'Uploader ID'],
+        ['Channel', '%(channel)s', 'Channel name'], ['Channel', '%(channel_id)s', 'Channel ID'],
+        ['Channel', '%(creator)s', 'Creator name'],
+        ['Date', '%(upload_date)s', 'Upload date (YYYYMMDD)'], ['Date', '%(release_date)s', 'Release date'],
+        ['Date', '%(release_year)s', 'Release year'], ['Date', '%(timestamp)s', 'Unix timestamp'],
+        ['Date', '%(epoch)s', 'Extraction epoch'],
+        ['Playlist', '%(playlist_title)s', 'Playlist name'], ['Playlist', '%(playlist_id)s', 'Playlist ID'],
+        ['Playlist', '%(playlist_index)s', 'Playlist position'], ['Playlist', '%(playlist_count)s', 'Total items'],
+        ['Playlist', '%(playlist_uploader)s', 'Playlist owner'],
+        ['Statistics', '%(view_count)s', 'View count'], ['Statistics', '%(like_count)s', 'Like count'],
+        ['Statistics', '%(comment_count)s', 'Comment count'], ['Statistics', '%(channel_follower_count)s', 'Subscribers'],
+        ['Source', '%(extractor)s', 'Source platform'], ['Source', '%(extractor_key)s', 'Extractor key'],
+        ['Source', '%(webpage_url_domain)s', 'Website domain'], ['Source', '%(autonumber)s', 'Sequence number'],
+      ];
+      const PRESETS = [
+        ['Default Filename', '%(title)s [%(id)s].%(ext)s'],
+        ['Clean Filename', '%(title)s.%(ext)s'],
+        ['Filename with Video ID', '%(title)s [%(id)s].%(ext)s'],
+        ['Channel + Title', '%(channel)s - %(title)s.%(ext)s'],
+        ['Upload Date + Title', '%(upload_date)s - %(title)s.%(ext)s'],
+        ['Resolution + FPS', '%(title)s [%(resolution)s] [%(fps)s FPS].%(ext)s'],
+        ['Professional Archive', '%(channel)s - %(title)s [%(resolution)s] [%(id)s].%(ext)s'],
+        ['Playlist Organizer', '%(playlist_index)03d - %(title)s [%(id)s].%(ext)s'],
+        ['Complete Metadata', '%(upload_date)s - %(channel)s - %(title)s [%(resolution)s %(fps)sFPS] [%(id)s].%(ext)s'],
+      ];
+      const SAMPLES = {
+        '4k': { label: '4K Video (Sample)', title: 'How Artificial Intelligence Will Change the World in 2027', fulltitle: 'How Artificial Intelligence Will Change the World in 2027', id: 'Dz0naoD1QWo', display_id: 'Dz0naoD1QWo', ext: 'mp4', uploader: 'Technology Channel', uploader_id: '@techchannel', channel: 'Technology Channel', channel_id: 'UC123456', creator: 'Technology Channel', upload_date: '20261207', release_date: '20261207', release_year: '2026', duration: '625', duration_string: '10:25', resolution: '2160p', width: '3840', height: '2160', fps: '60', format_id: '401', format: '401 - 3840x2160 (2160p60)', view_count: '125000', like_count: '8500', comment_count: '420', channel_follower_count: '980000', playlist_title: 'AI Tutorials', playlist_index: '001', playlist_count: '12', playlist_id: 'PL123456', playlist_uploader: 'Technology Channel', extractor: 'youtube', extractor_key: 'Youtube', webpage_url_domain: 'youtube.com', timestamp: '1796630000', epoch: '1796635000', autonumber: '00001' },
+        '2k': { label: '2K Video (Sample)', title: 'How Artificial Intelligence Will Change the World in 2027', id: 'Dz0naoD1QWo', ext: 'mp4', channel: 'Technology Channel', uploader: 'Technology Channel', upload_date: '20261207', resolution: '1440p', width: '2560', height: '1440', fps: '60', format_id: '271', duration: '625', duration_string: '10:25', extractor: 'youtube', webpage_url_domain: 'youtube.com' },
+        '1080p': { label: '1080p Video (Sample)', title: 'How Artificial Intelligence Will Change the World in 2027', id: 'Dz0naoD1QWo', ext: 'mp4', channel: 'Technology Channel', uploader: 'Technology Channel', upload_date: '20261207', resolution: '1080p', width: '1920', height: '1080', fps: '30', format_id: '137', duration: '625', duration_string: '10:25', extractor: 'youtube', webpage_url_domain: 'youtube.com' },
+        'audio': { label: 'Audio MP3 (Sample)', title: 'How Artificial Intelligence Will Change the World in 2027', id: 'Dz0naoD1QWo', ext: 'mp3', channel: 'Technology Channel', uploader: 'Technology Channel', upload_date: '20261207', resolution: 'audio only', width: 'NA', height: 'NA', fps: 'NA', format_id: '251', duration: '625', duration_string: '10:25', extractor: 'youtube', webpage_url_domain: 'youtube.com' },
+        'playlist': { label: 'Playlist Item (Sample)', title: 'Part 1 - Neural Networks Explained', id: 'Dz0naoD1QWo', ext: 'mp4', channel: 'Technology Channel', uploader: 'Technology Channel', playlist_title: 'AI Tutorials', playlist_index: '001', playlist_count: '12', playlist_id: 'PL123456', resolution: '1080p', fps: '60', upload_date: '20261207', extractor: 'youtube' },
+        'missing': { label: 'Missing Metadata (Fallback)', title: 'Untitled Media', id: 'abc123XYZ', ext: 'mp4', channel: 'NA', uploader: 'NA', upload_date: 'NA', resolution: 'NA', fps: 'NA', playlist_index: 'NA', extractor: 'generic' },
+      };
+      const knownKeys = new Set(VARS.map((v) => v[1].slice(2, -2)));
+      const ed = h(`<div class="list" style="gap:12px;padding:12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-2,#0b0f17)">
+        <div class="row wrap" style="gap:8px;align-items:center"><b style="font-size:14px">Output Filename Template Studio</b><span class="sp"></span><button type="button" class="btn sm ghost" id="tpl-reset">Reset Default</button><button type="button" class="btn sm primary" id="tpl-save">Save Template</button></div>
+        <textarea class="input" id="tpl-in" rows="2" style="font-family:monospace;font-size:13px;resize:vertical" aria-label="Output filename template">${esc(A.settings.output_template || '%(title)s [%(id)s].%(ext)s')}</textarea>
+        <div id="tpl-val" style="font-size:12px"></div>
+        <div style="border-top:1px solid var(--border);padding-top:10px">
+          <div class="row wrap" style="gap:8px;align-items:center;margin-bottom:6px"><span class="faint" style="font-size:11px;font-weight:700;letter-spacing:.05em">LIVE PREVIEW</span><span class="sp"></span><select class="input" id="tpl-scen" style="width:auto;padding:4px 8px;font-size:12px"></select></div>
+          <div id="tpl-prev" style="font-family:monospace;font-size:12.5px;padding:8px 10px;border-radius:8px;background:rgba(255,255,255,0.03);border:1px solid var(--border);overflow-wrap:anywhere"></div>
+        </div>
+        <div style="border-top:1px solid var(--border);padding-top:10px">
+          <div class="faint" style="font-size:11px;font-weight:700;letter-spacing:.05em;margin-bottom:6px">READY-MADE PRESETS</div>
+          <div class="row wrap" id="tpl-pre" style="gap:6px"></div>
+        </div>
+        <div style="border-top:1px solid var(--border);padding-top:10px">
+          <div class="row wrap" style="gap:8px;align-items:center;margin-bottom:8px"><span class="faint" style="font-size:11px;font-weight:700;letter-spacing:.05em">TAP TO INSERT VARIABLE</span><span class="sp"></span><input class="input" id="tpl-srch" placeholder="Search variables…" style="width:170px;padding:4px 8px;font-size:12px"></div>
+          <div id="tpl-vars" class="list" style="gap:8px;max-height:220px;overflow:auto"></div>
+        </div>
+      </div>`);
+      const tin = $('#tpl-in', ed);
+      const scen = $('#tpl-scen', ed);
+      if (A.info && A.info.title) {
+        const topV = (A.info.video_formats && A.info.video_formats[0]) || {};
+        SAMPLES.fetched = { label: 'Fetched Video (Live Metadata)', title: A.info.title, fulltitle: A.info.title, id: A.info.id || 'NA', ext: A.settings.container || 'mp4', channel: A.info.channel || 'NA', uploader: A.info.channel || 'NA', resolution: topV.label || 'NA', height: topV.height || 'NA', fps: topV.fps || 'NA', format_id: topV.format_id || 'NA', duration: A.info.duration || 'NA', duration_string: S.fmtDur(A.info.duration), extractor: 'youtube' };
+      }
+      Object.entries(SAMPLES).forEach(([k, s]) => { const o = document.createElement('option'); o.value = k; o.textContent = s.label; scen.append(o); });
+      if (SAMPLES.fetched) scen.value = 'fetched';
+      PRESETS.forEach(([name, tpl]) => {
+        const pb = h(`<button type="button" class="btn sm secondary" title="${esc(tpl)}">${esc(name)}</button>`);
+        pb.onclick = () => { tin.value = tpl; updateTpl(); };
+        $('#tpl-pre', ed).append(pb);
+      });
+      const renderVars = (q = '') => {
+        const host = $('#tpl-vars', ed);
+        host.replaceChildren();
+        const ql = q.trim().toLowerCase();
+        const cats = [...new Set(VARS.map((v) => v[0]))];
+        cats.forEach((cat) => {
+          const items = VARS.filter((v) => v[0] === cat && (!ql || v[1].toLowerCase().includes(ql) || v[2].toLowerCase().includes(ql)));
+          if (!items.length) return;
+          const grp = h(`<div><div class="dim" style="font-size:11px;font-weight:600;margin-bottom:4px">${esc(cat)}</div><div class="row wrap" style="gap:5px"></div></div>`);
+          const rowBox = $('.row', grp);
+          items.forEach(([, tok, desc]) => {
+            const vb = h(`<button type="button" class="btn sm ghost" title="${esc(desc)} (${esc(tok)})" style="font-size:11.5px;padding:4px 8px"><b>${esc(desc)}</b> <code style="opacity:.7">${esc(tok)}</code></button>`);
+            vb.onclick = () => {
+              const s = tin.selectionStart ?? tin.value.length;
+              const e = tin.selectionEnd ?? tin.value.length;
+              tin.value = tin.value.slice(0, s) + tok + tin.value.slice(e);
+              tin.focus();
+              tin.setSelectionRange(s + tok.length, s + tok.length);
+              updateTpl();
+            };
+            rowBox.append(vb);
+          });
+          host.append(grp);
+        });
+      };
+      const updateTpl = () => {
+        const val = tin.value;
+        const warnings = [];
+        if (val.includes('..') || /^[\\/]/.test(val) || val.includes(':')) warnings.push('Illegal path separators (/ \\ .. :)');
+        if (!val.includes('%(ext)s')) warnings.push('Missing %(ext)s extension');
+        if (/%\([^)]*$/.test(val)) warnings.push('Unclosed %(...) variable syntax');
+        const used = [...val.matchAll(/%\(([^)]+)\)[0-9]*[sdif]/g)].map((m) => m[1]);
+        const unknown = used.filter((k) => !knownKeys.has(k));
+        if (unknown.length) warnings.push('Unsupported variable(s): ' + unknown.join(', '));
+        if (!val.includes('%(id)s') && !val.includes('%(timestamp)s') && !val.includes('%(epoch)s')) warnings.push('Duplicate filename risk (consider adding %(id)s)');
+        const data = SAMPLES[scen.value] || SAMPLES['4k'];
+        const rendered = val.replace(/%\(([^)]+)\)(0\d+d|[sdif])/g, (_, k, fmt) => {
+          const raw = data[k] ?? 'NA';
+          if (/^0\d+d$/.test(fmt) && /^\d+$/.test(String(raw))) return String(raw).padStart(parseInt(fmt.slice(1, -1), 10), '0');
+          return String(raw);
+        });
+        if (rendered.length > 180) warnings.push(`Long filename (${rendered.length} chars) — may truncate on some filesystems`);
+        $('#tpl-prev', ed).textContent = rendered || '(empty)';
+        $('#tpl-val', ed).innerHTML = warnings.length
+          ? `<span style="color:var(--warning,#f59e0b)">⚠ ${esc(warnings.join(' · '))}</span>`
+          : `<span style="color:var(--ok,#22c55e)">✓ Valid yt-dlp filename template</span>`;
+      };
+      renderVars();
+      updateTpl();
+      $('#tpl-srch', ed).oninput = (e) => renderVars(e.target.value);
+      scen.onchange = updateTpl;
+      tin.oninput = updateTpl;
+      $('#tpl-reset', ed).onclick = () => { tin.value = '%(title)s [%(id)s].%(ext)s'; updateTpl(); };
+      $('#tpl-save', ed).onclick = () => patchSettings({ output_template: tin.value.trim() || '%(title)s [%(id)s].%(ext)s' });
+      b.append(ed, row('Allow playlists', 'When off, only the single video is downloaded.', tog('playlist')), row('Embed thumbnail', 'JPEG cover art in MP4, MKV, MP3 and M4A.', tog('embed_thumbnail')), row('Embed metadata', 'Title, artist and channel via FFmpeg.', tog('embed_metadata')));
+    },
     Audio: (b) => { b.append(row('Default audio format', '', sel('audio_format', opt(fmtA), 'Audio format')), row('Default bitrate', 'Used when a request doesn’t specify one.', sel('audio_bitrate', opt([['320', '320 kbps — STUDIO'], ['256', '256 kbps — HIGH'], ['192', '192 kbps — STANDARD'], ['128', '128 kbps — LITE']]), 'Bitrate'))); },
     Video: (b) => { b.append(row('Preferred container', '', sel('container', opt([['mp4', 'MP4'], ['mkv', 'MKV'], ['webm', 'WebM']]), 'Container')), row('Preferred codec', '', sel('video_codec', opt([['any', 'Any (best)'], ['avc1', 'H.264'], ['vp9', 'VP9'], ['av01', 'AV1']]), 'Codec')), row('Download subtitles', 'Embedded into MP4/MKV when possible.', tog('subtitles')), row('Subtitle languages', 'Comma-separated codes, e.g. en,es', txt('subtitle_langs'))); },
     Queue: (b) => { b.append(row('Concurrent downloads', 'Takes effect immediately.', sel('max_concurrent', opt(range(8)), 'Concurrent downloads')), row('Retry count', '0–20', txt('retries', '', 'number')), row('Retry delay (seconds)', '0–300', txt('retry_delay', '', 'number'))); },
@@ -212,34 +354,64 @@
     },
     Storage: (b) => {
       if (A.config.native) {
-        const curSub = A.config.download_subdir || 'StreamVault';
-        const curDisp = A.config.download_subdir_display || ('Downloads/' + curSub);
-        const c = h(`<div class="row"><input class="input" readonly value="${esc(curDisp)}" aria-label="Download folder"><button class="btn secondary">${icon('folder')}Change</button></div>`);
-        $('button', c).onclick = () => {
-          S.modal.open({
-            title: 'Change Download Folder',
-            kind: 'info',
-            dismissValue: null,
-            body: `<div class="list" style="gap:10px"><div class="dim" style="font-size:12.5px">Subfolder inside your phone’s public <b>Downloads</b> directory (Android MediaStore compliant).</div><input class="input" id="sv-subdir-in" value="${esc(curSub)}" placeholder="e.g. StreamVault or Movies/YouTube"><div class="row wrap" style="gap:6px"><button type="button" class="btn sm ghost" data-pre="StreamVault">Downloads/StreamVault</button><button type="button" class="btn sm ghost" data-pre="Movies">Downloads/Movies</button><button type="button" class="btn sm ghost" data-pre="Music">Downloads/Music</button><button type="button" class="btn sm ghost" data-pre="">Downloads (root)</button></div></div>`,
-            actions: [{ label: 'Cancel', variant: 'ghost', value: null }, { label: 'Save Folder', variant: 'primary', value: '__save__' }],
-            onMount: (body, done) => {
-              $$('[data-pre]', body).forEach((pb) => { pb.onclick = () => { $('#sv-subdir-in', body).value = pb.dataset.pre; }; });
-              const foot = body.parentElement.querySelector('.primary');
-              foot.onclick = async () => {
-                const sub = $('#sv-subdir-in', body).value.trim();
-                try {
-                  const res = await S.api.put('/api/storage/subdir', { subdir: sub });
-                  A.config.download_subdir = res.subdir;
-                  A.config.download_subdir_display = res.display;
-                  say('success', 'Download folder updated', res.display);
-                  done('saved');
-                  I.route();
-                } catch (x) { fail(x); }
-              };
-            }
-          });
+        const box = h(`<div class="list" style="gap:12px">
+          <div class="set-row"><div><div>Selected Location</div><div class="d" id="st-loc">${esc(A.config.download_subdir_display || 'Downloads/StreamVault')}</div></div><div class="ctl row wrap" style="gap:6px"><span class="badge ok" id="st-acc">Checking…</span></div></div>
+          <div class="set-row"><div><div>Storage Type</div><div class="d" id="st-type">Public Downloads (MediaStore)</div></div><div class="ctl dim" id="st-free">${esc(A.config.free_h || '—')} free</div></div>
+          <div class="set-row"><div><div>Browse Phone Storage</div><div class="d">Open Android’s native folder picker (SAF) to select or create any folder.</div></div><div class="ctl row wrap" style="gap:6px"><button type="button" class="btn primary" id="st-browse">${icon('folder')}Browse Folders</button><button type="button" class="btn secondary" id="st-test">Test Write Access</button></div></div>
+          <div style="padding:10px 0">
+            <div class="faint" style="font-size:11px;font-weight:700;letter-spacing:.05em;margin-bottom:8px">QUICK PUBLIC LOCATIONS (MEDIASTORE)</div>
+            <div class="row wrap" id="st-quick" style="gap:6px"></div>
+          </div>
+        </div>`);
+        const QUICKS = [
+          ['Downloads/StreamVault', 'StreamVault'], ['Downloads/Movies', 'Movies'],
+          ['Downloads/Music', 'Music'], ['Downloads root', ''],
+          ['Documents', 'Documents'], ['Movies', 'Movies'],
+          ['Videos', 'Videos'], ['Music', 'Music'],
+        ];
+        QUICKS.forEach(([lbl, sub]) => {
+          const qb = h(`<button type="button" class="btn sm secondary">${esc(lbl)}</button>`);
+          qb.onclick = async () => {
+            try {
+              const res = await S.api.put('/api/storage/subdir', { subdir: sub });
+              A.config.download_subdir = res.subdir;
+              A.config.download_subdir_display = res.display;
+              say('success', 'Storage Updated', res.display);
+              refreshStorage();
+            } catch (x) { fail(x); }
+          };
+          $('#st-quick', box).append(qb);
+        });
+        const refreshStorage = async () => {
+          try {
+            const st = await S.api.get('/api/storage/status');
+            if (!box.isConnected) return;
+            $('#st-loc', box).textContent = st.display || 'Downloads/StreamVault';
+            $('#st-type', box).textContent = st.mode === 'saf' ? 'Custom Android Folder (SAF)' : 'Public Downloads (MediaStore)';
+            const acc = $('#st-acc', box);
+            acc.className = 'badge ' + (st.accessible ? 'ok' : 'err');
+            acc.textContent = st.accessible ? 'Available' : 'Permission Needed';
+            if (st.freeBytes) $('#st-free', box).textContent = S.fmtBytes(st.freeBytes) + ' free';
+            A.config.download_subdir_display = st.display;
+          } catch {}
         };
-        return b.append(row('Download folder', `${A.config.free_h || '—'} free on this phone. Finished videos and audio save here and appear in Gallery & Music apps.`, c));
+        $('#st-browse', box).onclick = async () => {
+          try {
+            const r = await S.api.post('/api/storage/pick');
+            if (!r.cancelled) {
+              say('success', 'Custom Folder Selected', r.display || 'Custom Android Folder');
+              refreshStorage();
+            }
+          } catch (x) { fail(x); }
+        };
+        $('#st-test', box).onclick = async () => {
+          try {
+            const r = await S.api.post('/api/storage/test');
+            say(r.ok ? 'success' : 'warning', 'Storage Access', r.message);
+          } catch (x) { fail(x); }
+        };
+        refreshStorage();
+        return b.append(box);
       }
       if (!A.config.admin) return b.append(row('Where files are stored', A.config.retention_hours ? `Downloads are prepared on the server and deleted after ${A.config.retention_hours} hours. Use Save to device to keep them.` : 'Downloads are stored on the server.', h('<span class="badge">Server</span>')));
       const c = h(`<div class="row"><input class="input" readonly value="${esc(A.config.download_dir || '')}" aria-label="Download folder"><button class="btn secondary">${icon('folder')}Change</button></div>`); $('button', c).onclick = changeDir; b.append(row('Download folder', `${A.config.free_h || '—'} free. ${A.config.local ? '' : 'Set on the server.'}`, c));
@@ -393,7 +565,7 @@
         <summary style="cursor:pointer;font-weight:600;font-size:13px">Technical Details</summary>
         <div class="row wrap" style="margin-top:10px;gap:8px">
           ${A.config.admin ? `<span class="badge ${A.config.ffmpeg ? 'ok' : 'err'}">FFmpeg ${A.config.ffmpeg ? 'found' : 'missing'}</span><span class="badge">yt-dlp ${esc(A.config.ytdlp || '—')}</span>` : '<span class="badge ok">Server-side processing</span>'}
-          ${A.config.native ? '<span class="badge ok">QuickJS + Aria2c</span>' : ''}
+          ${A.config.native ? `<span class="badge ${A.config.js_runtime ? 'ok' : 'warn'}">QuickJS ${A.config.js_runtime ? 'Ready' : 'Missing'} + Aria2c</span>` : ''}
         </div>
       </details>
       ${showKeys ? '<h3>Keyboard shortcuts</h3><div class="list" style="gap:6px"><div><span class="kbd">Ctrl</span> + <span class="kbd">K</span> focus link field</div><div><span class="kbd">Ctrl</span> + <span class="kbd">B</span> collapse sidebar</div><div><span class="kbd">Alt</span> + <span class="kbd">1</span>–<span class="kbd">9</span> switch section</div><div><span class="kbd">Esc</span> close menus and dialogs</div></div>' : ''}

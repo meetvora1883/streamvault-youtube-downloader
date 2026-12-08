@@ -13,7 +13,7 @@
   const ACTIVE = ['FETCHING INFO', 'DOWNLOADING', 'MERGING', 'EMBEDDING METADATA'], TERMINAL = ['COMPLETED', 'STOPPED', 'ERROR'];
   const ld = (k, d) => S.store.get('n.' + k, d), sv = (k, v) => S.store.set('n.' + k, v);
   let settings = { ...DEFAULTS, ...ld('settings', {}) }, tasks = ld('tasks', []), history = ld('history', []), themes = ld('themes', []);
-  let engine = { downloadDir: '', downloadSubdir: 'StreamVault', downloadSubdirDisplay: 'Downloads/StreamVault', ytdlp: 'bundled', cookies: false, workingClient: ld('working_client', '') }; const ctls = {}; let lastEmit = {};
+  let engine = { downloadDir: '', downloadSubdir: 'StreamVault', downloadSubdirDisplay: 'Downloads/StreamVault', ytdlp: 'bundled', jsRuntime: false, cookies: false, workingClient: ld('working_client', '') }; const ctls = {}; let lastEmit = {};
   tasks.forEach((t) => { if (ACTIVE.includes(t.status)) t.status = 'QUEUED'; });
   const saveTasks = S.debounce(() => sv('tasks', tasks), 300);
   const emit = (m) => {
@@ -43,28 +43,40 @@
     return chosen.length > 220 ? chosen.slice(0, 217) + '…' : chosen;
   }
   const NO_RETRY = /(sign in|confirm you.?re not a bot|cookies|private video|unavailable|unsupported url|requested format|postprocessing|atomicparsley|mutagen|ffmpeg|http error 403|403 forbidden|no space|copyright|geo.?blocked|age.?restricted)/i;
-  function friendly(msg) {
+  function friendly(msg, t = null) {
     const raw = extractYtdlpError(msg);
-    const t = String(msg || '').toLowerCase();
+    const low = String(msg || '').toLowerCase();
+    const qual = t ? (t.mode === 'audio' ? 'Audio' : (t.height ? t.height + 'p' : 'Max quality')) : '';
+    const fid = t && t.format_id ? ` [format_id=${t.format_id}]` : '';
     const table = [
-      ['new_player_ytcfg', 'YouTube player parser mismatch. Tap Update yt-dlp in Settings or retry.'],
-      ['unsupported url', 'This link isn’t supported.'],
-      ['private video', 'This video is private. Upload cookies.txt for an account that can view it.'],
-      ['sign in', 'Sign-in is required. Upload cookies.txt in Settings.'],
-      ['confirm you', 'YouTube bot check triggered. Upload cookies.txt in Settings.'],
-      ['cookies', 'Cookies are missing or expired. Upload a fresh cookies.txt.'],
-      ['no space', 'The phone is out of storage. Free some space and retry.'],
-      ['requested format', 'That quality isn’t available for this video. Pick another.'],
-      ['atomicparsley', 'Thumbnail embedding failed (AtomicParsley/mutagen unavailable on Android).'],
-      ['mutagen', 'Thumbnail embedding failed (mutagen unavailable on Android).'],
-      ['postprocessing', 'Post-processing failed: ' + (raw || 'FFmpeg/metadata error')],
-      ['403', 'Access forbidden (HTTP 403). Try refreshing link or cookies.'],
-      ['unable to download', 'Network problem. Check your connection and retry.'],
-      ['timed out', 'The connection timed out. Retry or raise the timeout in Settings.'],
-      ['geo', 'This video isn’t available in your region.'],
+      ['new_player_ytcfg', 'Extractor Error', 'YouTube player parser mismatch.', 'Tap Update yt-dlp in Settings or retry.'],
+      ['innertube_context', 'Bot / Context Error', 'YouTube challenged the cookie session (INNERTUBE_CONTEXT).', 'Sign in again or retry without cookies.'],
+      ['js runtime', 'Missing JS Runtime', 'JavaScript challenge solver (QuickJS) failed to solve YouTube n-challenge.', 'Update yt-dlp in Settings → Advanced.'],
+      ['n challenge', 'Missing JS Runtime', 'YouTube n-challenge solver failed.', 'Update yt-dlp in Settings → Advanced.'],
+      ['po_token', 'Missing PO Token', 'This stream requires a YouTube GVS PO Token.', 'Add a PO Token in Settings → YouTube & Cookies or try another format.'],
+      ['sabr', 'SABR Streaming Block', 'YouTube served SABR-only streams for this client.', 'Refresh link or switch quality/client.'],
+      ['unsupported url', 'Unsupported URL', 'This link isn’t supported.', 'Check the link and try again.'],
+      ['private video', 'Private Video', 'This video is private.', 'Import cookies.txt for an authorized account.'],
+      ['sign in', 'Sign-In Required', 'YouTube requires authentication for this video.', 'Sign in under Settings → YouTube & Cookies.'],
+      ['confirm you', 'Bot Check', 'YouTube triggered a bot verification check.', 'Sign in under Settings → YouTube & Cookies or retry.'],
+      ['cookies', 'Cookie Error', 'Cookies are missing or expired.', 'Re-import fresh cookies.txt in Settings.'],
+      ['no space', 'Insufficient Storage', 'The phone is out of storage space.', 'Free up space and retry.'],
+      ['requested format', 'Format Unavailable', `Selected quality${qual ? ' (' + qual + ')' : ''}${fid} is unavailable from this client.`, 'Refresh video info and pick an available format.'],
+      ['only images', 'Format Unavailable', 'YouTube returned storyboard images only without playable video streams.', 'Refresh video info or sign in under Settings.'],
+      ['403', 'HTTP 403 Forbidden', `YouTube refused access to${qual ? ' ' + qual : ''} stream${fid}.`, 'Refresh video info and retry with an available format.'],
+      ['429', 'HTTP 429 Rate Limited', 'YouTube rate-limited requests from this network.', 'Wait a few minutes and retry.'],
+      ['ffmpeg', 'FFmpeg Merge Error', 'FFmpeg failed while merging video and audio streams.', 'Check free storage or try MKV/MP4 container.'],
+      ['postprocessing', 'Post-Processing Error', 'FFmpeg/metadata post-processing failed.', 'Retry with Embed Thumbnail turned off.'],
+      ['unable to download', 'Network Interruption', 'Network connection dropped during download.', 'Check your connection and resume.'],
+      ['timed out', 'Network Timeout', 'The connection timed out.', 'Retry or raise timeout in Settings.'],
+      ['geo', 'Geo-Restricted', 'This video isn’t available in your region.', 'Use a VPN/proxy or try another link.'],
     ];
-    for (const [k, m] of table) if (t.includes(k)) return raw && !m.includes(raw) ? `${m} (${raw})` : m;
-    return raw || 'Download failed. Check the link and try again.';
+    for (const [k, cat, cause, action] of table) {
+      if (low.includes(k)) {
+        return `${cat}: ${cause}${raw ? ' (' + raw + ')' : ''} — ${action}`;
+      }
+    }
+    return raw || 'Download failed. Check Details below for diagnostics.';
   }
   const LABELS = { 4320: '8K', 2160: '4K', 1440: '2K', 1080: '1080p', 720: '720p', 480: '480p', 360: '360p' };
   const CODEC_RANK = { av01: 3, vp09: 2, vp9: 2, avc1: 1 };
@@ -135,34 +147,34 @@
     if (k === 'webm') return `bestvideo${h}${c}[ext=webm]+bestaudio[ext=webm]/bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
     return `bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
   };
-  function netArgs(forInfo = false, fallback = false, cookieless = false) {
-    const tmo = forInfo ? 8 : Math.min(settings.timeout || 12, 12);
+  function netArgs(forInfo = false, fallback = false, cookieless = false, clientOverride = '') {
+    const tmo = forInfo ? 10 : Math.min(settings.timeout || 12, 12);
     const a = ['--socket-timeout', String(tmo), '-4'];
     if (forInfo) a.push('--retries', '1');
     if (settings.proxy) a.push('--proxy', settings.proxy);
     const poToken = (settings.po_token || '').trim();
     const poSuffix = poToken ? `;po_token=${poToken}` : '';
-    if (engine.cookies && !cookieless) {
-      const cli = forInfo ? 'tv_samsung,web_embedded,mweb' : 'tv_samsung,web_embedded,mweb';
-      const skip = forInfo ? ';skip=hls,translated_subs' : ';skip=translated_subs';
-      a.push('--cookies', engine.cookiesPath, '--extractor-args', `youtube:player_client=${cli}${skip}${poSuffix}`);
+    if (clientOverride) {
+      if (engine.cookies && !cookieless) a.push('--cookies', engine.cookiesPath);
+      a.push('--extractor-args', `youtube:player_client=${clientOverride};skip=translated_subs${poSuffix}`);
+    } else if (engine.cookies && !cookieless) {
+      a.push('--cookies', engine.cookiesPath, '--extractor-args', `youtube:player_client=tv_samsung,web_embedded,web,mweb;skip=translated_subs${poSuffix}`);
     } else if (cookieless) {
-      const skip = forInfo ? ';skip=hls,translated_subs' : ';skip=translated_subs';
-      a.push('--extractor-args', `youtube:player_client=android,web_embedded${skip}${poSuffix}`);
+      a.push('--extractor-args', `youtube:player_client=default;skip=translated_subs${poSuffix}`);
     } else if (fallback) {
-      a.push('--extractor-args', `youtube:player_client=android,web_embedded,ios;skip=translated_subs${poSuffix}`);
-    } else if (forInfo) {
-      a.push('--extractor-args', `youtube:player_client=android,web_embedded;skip=hls,translated_subs${poSuffix}`);
+      a.push('--extractor-args', `youtube:player_client=tv_samsung,web_embedded,mweb,android;skip=translated_subs${poSuffix}`);
     } else {
-      a.push('--extractor-args', `youtube:player_client=default,android;skip=translated_subs${poSuffix}`);
+      a.push('--extractor-args', `youtube:player_client=default;skip=translated_subs${poSuffix}`);
     }
     return a;
   }
   function buildArgs(t, dir, opts = {}) {
     const s = settings;
     const hCap = t.height ? `[height<=${t.height}]` : '';
+    const hExact = t.height ? `[height=${t.height}]` : '';
+    const hMin = t.height ? `[height>=${Math.min(t.height, 720)}]` : '';
     const fmtSel = (opts.fallback || opts.cookieless)
-      ? (t.mode === 'audio' ? 'bestaudio/best' : `bestvideo${hCap}+bestaudio/best${hCap}/bestvideo+bestaudio/best`)
+      ? (t.mode === 'audio' ? 'bestaudio/best' : (t.height ? `bestvideo${hExact}+bestaudio/bestvideo${hMin}${hCap}+bestaudio/best${hExact}` : 'bestvideo+bestaudio/best'))
       : selector(t);
     const a = [...netArgs(false, !!opts.fallback, !!opts.cookieless), '-f', fmtSel, '-o', `${dir}/${s.output_template}`, '--progress', '--newline', '--no-mtime'];
     if (opts.fallback) a.push('--concurrent-fragments', '4');
@@ -300,21 +312,46 @@
   };
   async function config() {
     let free = null; try { free = (await plugin.storageInfo()).free; } catch { }
-    return { version: '3.8.0', ffmpeg: true, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, account_email: engine.accountEmail || '', download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
+    return { version: '3.11.0', ffmpeg: true, js_runtime: engine.jsRuntime, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, account_email: engine.accountEmail || '', download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
   }
   async function info(url) {
     url = validateUrl(url);
     const t0 = Date.now();
     const ck = `${url}|${engine.cookies ? '1' : '0'}|${settings.po_token || ''}`;
-    emitFetchLog('TIMING', 'FETCH_START', `${url} (cookies=${!!engine.cookies}, client=${engine.workingClient || 'default'}, timeout=${Math.min(settings.timeout || 12, 10)}s)`, t0);
+    const clientsAttempted = [];
+    emitFetchLog('TIMING', 'FETCH_START', `${url} (cookies=${!!engine.cookies}, jsRuntime=${engine.jsRuntime}, client=${engine.cookies ? 'tv_samsung,web_embedded,web,mweb' : 'default'})`, t0);
     const hit = infoCache.get(ck);
     if (hit && Date.now() - hit.t < INFO_TTL) {
       emitFetchLog('TIMING', 'FETCH_CACHE_HIT', `Returned cached formats in ${Date.now() - t0}ms`, t0);
       return hit.data;
     }
-    let r;
-    try { r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, false)] }); }
-    catch (e) {
+    const parseJson = (res) => { const s = String(res.json || ''); return JSON.parse(s.slice(s.indexOf('{'))); };
+    let r; let j = null;
+    try {
+      clientsAttempted.push(engine.cookies ? 'tv_samsung,web_embedded,web,mweb' : 'default');
+      r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, false)] });
+      j = parseJson(r);
+      const isYt = /youtube\.com|youtu\.be/i.test(url);
+      if (isYt && j._type !== 'playlist') {
+        const probeFmts = matrix(j);
+        const topH = probeFmts[0] ? probeFmts[0].height : 0;
+        if (!engine.cookies && (probeFmts.length === 0 || topH <= 360)) {
+          emitFetchLog('FALLBACK', 'FETCH_4K_PROBE', `Default returned ${probeFmts.length} video formats (max=${topH}p) — probing tv_samsung,web_embedded,mweb`, t0);
+          try {
+            clientsAttempted.push('tv_samsung,web_embedded,mweb');
+            const r2 = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true, false, 'tv_samsung,web_embedded,mweb')] });
+            const j2 = parseJson(r2);
+            const fm2 = matrix(j2);
+            const topH2 = fm2[0] ? fm2[0].height : 0;
+            if (topH2 > topH || fm2.length > probeFmts.length) {
+              j = j2;
+              engine.workingClient = 'tv_samsung,web_embedded,mweb';
+              sv('working_client', engine.workingClient);
+            }
+          } catch {}
+        }
+      }
+    } catch (e) {
       const raw = String(e && e.message || e || '');
       if (/(new_player_ytcfg|unboundlocalerror)/i.test(raw)) {
         emitFetchLog('FALLBACK', 'FETCH_FALLBACK', `Primary parser error (${Date.now() - t0}ms): ${extractYtdlpError(raw)}`, t0);
@@ -322,13 +359,15 @@
         try {
           const upd = await (plugin.updateEngine ? plugin.updateEngine() : plugin.updateYtdlp());
           if (upd && upd.version) engine.ytdlp = upd.version;
+          clientsAttempted.push('default(post-update)');
           r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, false)] });
+          j = parseJson(r);
         } catch {
           try {
+            clientsAttempted.push('tv_samsung,web_embedded,mweb,android');
             r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] });
-            if (!engine.cookies) { engine.workingClient = 'ios'; sv('working_client', 'ios'); plugin.setWorkingClient && plugin.setWorkingClient({ client: 'ios' }).catch(() => {}); }
-          }
-          catch (e2) {
+            j = parseJson(r);
+          } catch (e2) {
             const msg2 = friendly(e2 && e2.message || e2);
             emitFetchLog('ERROR', 'FETCH_ERROR', `${msg2} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
             throw E(msg2, 502);
@@ -337,17 +376,17 @@
       } else if (/(innertube_context|confirm you|403|forbidden|sabr|po_token|missing a url|only images|sign in|bot|requested format)/i.test(raw)) {
         emitFetchLog('FALLBACK', 'FETCH_FALLBACK', `Retrying fallback client after ${Date.now() - t0}ms: ${extractYtdlpError(raw)}`, t0);
         try {
-          const retryArgs = engine.cookies
-            ? ['--flat-playlist', '--no-warnings', '--no-playlist', '--socket-timeout', '8', '--retries', '1', '-4', '--cookies', engine.cookiesPath, '--extractor-args', 'youtube:player_client=tv_samsung,web_embedded;skip=hls,translated_subs']
-            : ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)];
-          r = await plugin.getInfo({ url, args: retryArgs });
-          if (!engine.cookies) { engine.workingClient = 'ios'; sv('working_client', 'ios'); plugin.setWorkingClient && plugin.setWorkingClient({ client: 'ios' }).catch(() => {}); }
+          clientsAttempted.push('tv_samsung,web_embedded,mweb,android');
+          r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] });
+          j = parseJson(r);
         } catch (e2) {
           const raw2 = String(e2 && e2.message || e2 || '');
           if (engine.cookies && /(innertube_context|confirm you|bot|sign in)/i.test(raw2)) {
             emitFetchLog('FALLBACK', 'COOKIE_BYPASS_FALLBACK', `Cookie auth hit INNERTUBE_CONTEXT/bot check — retrying cookieless (${Date.now() - t0}ms)`, t0);
             try {
+              clientsAttempted.push('default(cookieless)');
               r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true, true)] });
+              j = parseJson(r);
             } catch (e3) {
               const msg3 = friendly(e3 && e3.message || e3);
               emitFetchLog('ERROR', 'FETCH_ERROR', `${msg3} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
@@ -365,14 +404,16 @@
         throw E(msg, 502);
       }
     }
-    let j; try { const s = String(r.json || ''); j = JSON.parse(s.slice(s.indexOf('{'))); } catch { emitFetchLog('ERROR', 'FETCH_ERROR', `Invalid JSON response (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0); throw E('Couldn’t read this link.', 502); }
+    if (!j) { emitFetchLog('ERROR', 'FETCH_ERROR', `Invalid JSON response (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0); throw E('Couldn’t read this link.', 502); }
     if (j._version && j._version.version) engine.ytdlp = j._version.version;
     const pl = j._type === 'playlist', first = pl ? ((j.entries || [])[0] || {}) : j, dur = j.duration || first.duration;
     const vFmts = pl ? [] : matrix(j), aFmts = audioMatrix(dur);
+    const highestH = vFmts[0] ? vFmts[0].height : 0;
+    const codecs = [...new Set(vFmts.flatMap((v) => Object.keys(v.codecs || {})))].join(',');
     const out = { url, id: j.id, title: j.title, channel: j.uploader || j.channel || first.uploader || first.channel, duration: dur, thumbnail: j.thumbnail || first.thumbnail || (first.thumbnails && first.thumbnails.length ? first.thumbnails[first.thumbnails.length - 1].url : null), is_playlist: pl, playlist_count: pl ? (j.entries || []).length : null, video_formats: vFmts, audio_formats: aFmts };
     if (infoCache.size > 32) infoCache.clear();
     infoCache.set(ck, { t: Date.now(), data: out });
-    emitFetchLog('TIMING', 'FETCH_COMPLETE', `Done in ${((Date.now() - t0) / 1000).toFixed(2)}s (${vFmts.length} video, ${aFmts.length} audio formats)`, t0);
+    emitFetchLog('TIMING', 'FETCH_COMPLETE', `Done in ${((Date.now() - t0) / 1000).toFixed(2)}s (${vFmts.length} video, ${aFmts.length} audio, max=${highestH}p, codecs=[${codecs}], clients=${clientsAttempted.join('->')}, jsRuntime=${engine.jsRuntime})`, t0);
     return out;
   }
   function download(b) {
@@ -437,7 +478,7 @@
         if (wc && wc.client) { engine.workingClient = wc.client; sv('working_client', wc.client); }
       }
     } catch { }
-    engine = { ...engine, downloadDir: r.downloadDir, downloadSubdir: subdirInfo.subdir || 'StreamVault', downloadSubdirDisplay: subdirInfo.display || 'Downloads/StreamVault', cookies: !!r.cookies, accountEmail: r.accountEmail || '', cookiesPath: r.cookiesPath, ytdlp: r.ytdlpVersion || engine.ytdlp };
+    engine = { ...engine, downloadDir: r.downloadDir, downloadSubdir: subdirInfo.subdir || 'StreamVault', downloadSubdirDisplay: subdirInfo.display || 'Downloads/StreamVault', cookies: !!r.cookies, accountEmail: r.accountEmail || '', cookiesPath: r.cookiesPath, ytdlp: r.ytdlpVersion || engine.ytdlp, jsRuntime: !!r.jsRuntime };
     try {
       if (plugin.getNativeTasks) {
         const res = await plugin.getNativeTasks();
@@ -493,6 +534,13 @@
       if (r.version) engine.ytdlp = r.version;
       return { message: r.updated ? `yt-dlp updated to ${r.version || 'latest build'}.` : `yt-dlp is up to date (${r.version || engine.ytdlp}).`, status: r.status, version: r.version || engine.ytdlp };
     }
+    if (method === 'GET' && p === '/api/storage/status') return plugin.getStorageStatus ? plugin.getStorageStatus() : { mode: 'mediastore', subdir: engine.downloadSubdir, display: engine.downloadSubdirDisplay, accessible: true };
+    if (method === 'POST' && p === '/api/storage/pick') {
+      const res = plugin.pickDownloadFolder ? await plugin.pickDownloadFolder() : { cancelled: true };
+      if (!res.cancelled && res.display) engine.downloadSubdirDisplay = res.display;
+      return res;
+    }
+    if (method === 'POST' && p === '/api/storage/test') return plugin.testStorageAccess ? plugin.testStorageAccess() : { ok: true, message: 'Writable' };
     if (method === 'GET' && p === '/api/storage/subdir') return plugin.getDownloadSubdir ? plugin.getDownloadSubdir() : { subdir: engine.downloadSubdir, display: engine.downloadSubdirDisplay };
     if (method === 'PUT' && p === '/api/storage/subdir') {
       const sub = String(body && body.subdir || '').trim();

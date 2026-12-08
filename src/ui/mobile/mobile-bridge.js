@@ -20,9 +20,15 @@
     defaultQuality: 'max',
     mutedTasks: {},
   };
-  let prefs = { ...defaultPrefs, ...S.store.get(PREF_KEY, {}) };
+  const prefs = { ...defaultPrefs, ...S.store.get(PREF_KEY, {}) };
+  if (prefs.notificationsEnabled !== undefined && S.store.get(PREF_KEY, {}).notifEnabled === undefined) {
+    prefs.notifEnabled = prefs.notificationsEnabled !== false;
+  }
   const savePrefs = (patch) => {
-    prefs = { ...prefs, ...patch };
+    if (patch && patch.notificationsEnabled !== undefined && patch.notifEnabled === undefined) {
+      patch = { ...patch, notifEnabled: !!patch.notificationsEnabled };
+    }
+    Object.assign(prefs, patch || {});
     S.store.set(PREF_KEY, prefs);
     if (SVNotif && SVNotif.setPreferences) {
       SVNotif.setPreferences({
@@ -33,6 +39,7 @@
         notifStyle: prefs.notifStyle || 'rich',
       }).catch(() => {});
     }
+    return prefs;
   };
 
   function haptic(style = 'LIGHT') {
@@ -455,7 +462,8 @@
   }
 
   S.mobile = {
-    prefs,
+    get prefs() { return prefs; },
+    getPrefs() { return { ...prefs }; },
     savePrefs,
     haptic,
     refreshDevLogPill() {

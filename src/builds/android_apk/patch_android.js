@@ -132,6 +132,9 @@ edit(path.join(appDir, 'build.gradle'), (s) => {
   if (!s.includes('androidx.browser:browser')) {
     s = s.replace(/dependencies\s*\{/, (m) => `${m}\n    implementation "androidx.browser:browser:1.8.0"`);
   }
+  if (!s.includes('androidx.documentfile:documentfile')) {
+    s = s.replace(/dependencies\s*\{/, (m) => `${m}\n    implementation "androidx.documentfile:documentfile:1.0.1"`);
+  }
   return s;
 });
 

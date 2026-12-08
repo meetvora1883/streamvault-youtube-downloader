@@ -192,12 +192,18 @@ public class StudioEngine extends Plugin {
                 if (acctEmail != null && !acctEmail.isEmpty()) {
                     syncYouTubeSessionBackground(getContext());
                 }
+                boolean hasQjs = false;
+                try {
+                    File qjs = new File(app.getApplicationInfo().nativeLibraryDir, "libqjs.so");
+                    hasQjs = qjs.isFile();
+                } catch (Throwable ignored) {}
                 JSObject r = new JSObject();
                 r.put("downloadDir", downloadDir().getAbsolutePath());
                 r.put("cookies", cookieFile().exists());
                 r.put("cookiesPath", cookieFile().getAbsolutePath());
                 r.put("accountEmail", acctEmail != null ? acctEmail : "");
                 r.put("ytdlpVersion", currentVersion(app));
+                r.put("jsRuntime", hasQjs);
                 call.resolve(r);
             } catch (Throwable e) {
                 call.reject(message(e));
@@ -555,11 +561,81 @@ public class StudioEngine extends Plugin {
         return "application/octet-stream";
     }
 
+    public static String getStorageMode(android.content.Context ctx) {
+        return ctx.getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                .getString("storage_mode", "mediastore");
+    }
+
+    public static String getSafTreeUri(android.content.Context ctx) {
+        return ctx.getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                .getString("saf_tree_uri", "");
+    }
+
     public static String getSaveSubdir(android.content.Context ctx) {
         String raw = ctx.getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
                 .getString("download_subdir", "StreamVault");
-        String cleaned = (raw == null ? "StreamVault" : raw).replace("\\", "/").replace("..", "").replaceAll("^/+|/+$", "").trim();
-        return cleaned.isEmpty() ? "StreamVault" : cleaned;
+        if (raw == null) return "StreamVault";
+        String cleaned = raw.replace("\\", "/").replace("..", "").replaceAll("^/+|/+$", "").trim();
+        return cleaned;
+    }
+
+    public static boolean isSafUriAccessible(android.content.Context ctx, String uriStr) {
+        if (uriStr == null || uriStr.isEmpty()) return false;
+        try {
+            Uri treeUri = Uri.parse(uriStr);
+            androidx.documentfile.provider.DocumentFile doc = androidx.documentfile.provider.DocumentFile.fromTreeUri(ctx, treeUri);
+            return doc != null && doc.exists() && doc.canWrite();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static String saveFileToDestination(android.content.Context ctx, File src) throws Exception {
+        if ("saf".equals(getStorageMode(ctx))) {
+            String uriStr = getSafTreeUri(ctx);
+            if (!uriStr.isEmpty() && isSafUriAccessible(ctx, uriStr)) {
+                return saveFileToSafTree(ctx, src, Uri.parse(uriStr));
+            }
+            throw new Exception("Custom Android folder permission was revoked or is unavailable. Open Settings → Storage to restore access.");
+        }
+        return saveFileToPublicDownloads(ctx, src);
+    }
+
+    public static String saveFileToSafTree(android.content.Context ctx, File src, Uri treeUri) throws Exception {
+        if (src == null || !src.isFile()) throw new Exception("The file no longer exists");
+        androidx.documentfile.provider.DocumentFile dir = androidx.documentfile.provider.DocumentFile.fromTreeUri(ctx, treeUri);
+        if (dir == null || !dir.exists() || !dir.canWrite()) {
+            throw new Exception("Selected folder is not writable");
+        }
+        String name = src.getName();
+        String base = name;
+        String ext = "";
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) {
+            base = name.substring(0, dot);
+            ext = name.substring(dot);
+        }
+        String candidate = name;
+        int idx = 1;
+        while (dir.findFile(candidate) != null && idx < 100) {
+            candidate = base + " (" + idx + ")" + ext;
+            idx++;
+        }
+        String mimeType = mime(name);
+        androidx.documentfile.provider.DocumentFile target = dir.createFile(mimeType, candidate);
+        if (target == null) throw new Exception("Couldn't create file in custom folder");
+        try (InputStream in = new FileInputStream(src);
+             OutputStream out = ctx.getContentResolver().openOutputStream(target.getUri())) {
+            if (out == null) throw new Exception("Couldn't open output stream in custom folder");
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.flush();
+        } catch (Exception e) {
+            try { target.delete(); } catch (Throwable ignored) {}
+            throw e;
+        }
+        return "Custom Folder/" + candidate;
     }
 
     public static String saveFileToPublicDownloads(android.content.Context ctx, File src) throws Exception {
@@ -570,7 +646,8 @@ public class StudioEngine extends Plugin {
         ContentValues v = new ContentValues();
         v.put(MediaStore.MediaColumns.DISPLAY_NAME, src.getName());
         v.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
-        v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/" + subdir);
+        String relPath = subdir.isEmpty() ? Environment.DIRECTORY_DOWNLOADS : (Environment.DIRECTORY_DOWNLOADS + "/" + subdir);
+        v.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
         Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
         if (uri == null) throw new Exception("Couldn't create the file in Downloads");
         try (InputStream in = new FileInputStream(src); OutputStream out = resolver.openOutputStream(uri)) {
@@ -581,10 +658,10 @@ public class StudioEngine extends Plugin {
         }
         File publicFile = new File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            subdir + "/" + src.getName()
+            (subdir.isEmpty() ? "" : subdir + "/") + src.getName()
         );
         MediaScannerConnection.scanFile(ctx, new String[]{ publicFile.getAbsolutePath() }, new String[]{ mimeType }, null);
-        return "Downloads/" + subdir + "/" + src.getName();
+        return (subdir.isEmpty() ? "Downloads/" : ("Downloads/" + subdir + "/")) + src.getName();
     }
 
     @PluginMethod
@@ -607,7 +684,7 @@ public class StudioEngine extends Plugin {
         String sub = getSaveSubdir(getContext());
         JSObject o = new JSObject();
         o.put("subdir", sub);
-        o.put("display", "Downloads/" + sub);
+        o.put("display", sub.isEmpty() ? "Downloads" : ("Downloads/" + sub));
         call.resolve(o);
     }
 
@@ -615,12 +692,132 @@ public class StudioEngine extends Plugin {
     public void setDownloadSubdir(PluginCall call) {
         String raw = call.getString("subdir", "StreamVault");
         String cleaned = (raw == null ? "StreamVault" : raw).replace("\\", "/").replace("..", "").replaceAll("^/+|/+$", "").trim();
-        if (cleaned.isEmpty()) cleaned = "StreamVault";
         getContext().getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
-                .edit().putString("download_subdir", cleaned).apply();
+                .edit()
+                .putString("storage_mode", "mediastore")
+                .putString("download_subdir", cleaned)
+                .apply();
         JSObject o = new JSObject();
+        o.put("mode", "mediastore");
         o.put("subdir", cleaned);
-        o.put("display", "Downloads/" + cleaned);
+        o.put("display", cleaned.isEmpty() ? "Downloads" : ("Downloads/" + cleaned));
+        o.put("accessible", true);
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void pickDownloadFolder(PluginCall call) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+            startActivityForResult(call, intent, "onFolderPicked");
+        } catch (Exception e) {
+            call.reject("Could not open Android folder picker: " + message(e));
+        }
+    }
+
+    @ActivityCallback
+    private void onFolderPicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result == null || result.getResultCode() != android.app.Activity.RESULT_OK || result.getData() == null) {
+            JSObject r = new JSObject();
+            r.put("cancelled", true);
+            call.resolve(r);
+            return;
+        }
+        Uri treeUri = result.getData().getData();
+        if (treeUri == null) {
+            call.reject("No folder URI returned");
+            return;
+        }
+        try {
+            int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            getContext().getContentResolver().takePersistableUriPermission(treeUri, flags);
+        } catch (Exception ignored) {}
+
+        androidx.documentfile.provider.DocumentFile doc = androidx.documentfile.provider.DocumentFile.fromTreeUri(getContext(), treeUri);
+        String label = (doc != null && doc.getName() != null) ? doc.getName() : treeUri.getLastPathSegment();
+        getContext().getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                .edit()
+                .putString("storage_mode", "saf")
+                .putString("saf_tree_uri", treeUri.toString())
+                .putString("saf_display", "Custom Folder / " + label)
+                .apply();
+
+        JSObject r = new JSObject();
+        r.put("cancelled", false);
+        r.put("mode", "saf");
+        r.put("safUri", treeUri.toString());
+        r.put("display", "Custom Folder / " + label);
+        r.put("accessible", isSafUriAccessible(getContext(), treeUri.toString()));
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void getStorageStatus(PluginCall call) {
+        android.content.SharedPreferences p = getContext()
+                .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE);
+        String mode = getStorageMode(getContext());
+        String sub = getSaveSubdir(getContext());
+        String safUri = getSafTreeUri(getContext());
+        boolean accessible = !"saf".equals(mode) || isSafUriAccessible(getContext(), safUri);
+        String display = "saf".equals(mode)
+                ? p.getString("saf_display", "Custom Android Folder")
+                : (sub.isEmpty() ? "Downloads (root)" : ("Downloads/" + sub));
+        long free = 0L;
+        try { free = new StatFs(downloadDir().getAbsolutePath()).getAvailableBytes(); } catch (Exception ignored) {}
+        JSObject o = new JSObject();
+        o.put("mode", mode);
+        o.put("subdir", sub);
+        o.put("safUri", safUri);
+        o.put("display", display);
+        o.put("accessible", accessible);
+        o.put("freeBytes", free);
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void testStorageAccess(PluginCall call) {
+        String mode = getStorageMode(getContext());
+        if (!"saf".equals(mode)) {
+            JSObject o = new JSObject();
+            o.put("ok", true);
+            o.put("message", "MediaStore Public Downloads is ready and writable.");
+            call.resolve(o);
+            return;
+        }
+        String safUri = getSafTreeUri(getContext());
+        if (!isSafUriAccessible(getContext(), safUri)) {
+            JSObject o = new JSObject();
+            o.put("ok", false);
+            o.put("message", "Folder access was revoked or unavailable. Tap Restore Access or Browse Folders.");
+            call.resolve(o);
+            return;
+        }
+        try {
+            androidx.documentfile.provider.DocumentFile dir = androidx.documentfile.provider.DocumentFile.fromTreeUri(getContext(), Uri.parse(safUri));
+            androidx.documentfile.provider.DocumentFile probe = dir != null ? dir.createFile("text/plain", ".streamvault_probe") : null;
+            if (probe != null) {
+                probe.delete();
+                JSObject o = new JSObject();
+                o.put("ok", true);
+                o.put("message", "Write access verified on custom Android folder.");
+                call.resolve(o);
+                return;
+            }
+        } catch (Exception e) {
+            JSObject o = new JSObject();
+            o.put("ok", false);
+            o.put("message", "Write check failed: " + message(e));
+            call.resolve(o);
+            return;
+        }
+        JSObject o = new JSObject();
+        o.put("ok", false);
+        o.put("message", "Could not create probe file in selected folder.");
         call.resolve(o);
     }
 

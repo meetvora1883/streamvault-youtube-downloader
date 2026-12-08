@@ -160,6 +160,32 @@ public class StreamVaultNotificationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getNotificationStatus(PluginCall call) {
+        boolean granted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || getPermissionState("notifications") == PermissionState.GRANTED;
+        SharedPreferences p = getContext().getSharedPreferences(DownloadForegroundService.PREFS_NAME, Context.MODE_PRIVATE);
+        boolean enabled = p.getBoolean("notificationsEnabled", p.getBoolean("notifEnabled", true));
+        JSObject r = new JSObject();
+        r.put("granted", granted);
+        r.put("sdk", Build.VERSION.SDK_INT);
+        r.put("notificationsEnabled", enabled);
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getContext().getPackageName())
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    @PluginMethod
     public void updateTaskNotification(PluginCall call) {
         try {
             JSObject data = call.getData();
