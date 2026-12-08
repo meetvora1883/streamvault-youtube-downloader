@@ -518,6 +518,7 @@ public class DownloadForegroundService extends Service {
             }, "sv-stall-" + id);
             watchdog.start();
             try {
+                PoTokenGenerator.start(ctx);
                 YoutubeDLRequest req = new YoutubeDLRequest(url);
                 StudioEngine.addArgsList(req, argsToRun);
                 res = YoutubeDL.getInstance().execute(req, id, (progress, eta, line) -> {

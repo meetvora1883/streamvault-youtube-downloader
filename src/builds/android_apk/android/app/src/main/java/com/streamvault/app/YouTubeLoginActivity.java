@@ -130,6 +130,10 @@ public class YouTubeLoginActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 progressBar.setVisibility(View.GONE);
+                if (awaitingRobotsTxt && url != null && url.contains("robots.txt")) {
+                    awaitingRobotsTxt = false;
+                    performFinalCookieSave();
+                }
             }
         });
 
@@ -248,19 +252,47 @@ public class YouTubeLoginActivity extends Activity {
         }
     }
 
+    private boolean awaitingRobotsTxt = false;
+
     private void saveValidatedSession() {
         if (validatedCookies == null || validatedCookies.isEmpty()) return;
+        if (webView != null) {
+            awaitingRobotsTxt = true;
+            saveSessionBtn.setEnabled(false);
+            saveSessionBtn.setAlpha(0.45f);
+            bottomStatusView.setText("Stabilizing durable YouTube session cookies…");
+            bottomStatusView.setTextColor(Color.parseColor("#3DD9EB"));
+            webView.loadUrl("https://www.youtube.com/robots.txt");
+            return;
+        }
+        performFinalCookieSave();
+    }
+
+    private void performFinalCookieSave() {
+        CookieManager cm = CookieManager.getInstance();
+        cm.flush();
+        Map<String, String> merged = new LinkedHashMap<>(validatedCookies != null ? validatedCookies : new LinkedHashMap<>());
+        for (String u : new String[]{"https://www.youtube.com", "https://m.youtube.com", "https://youtube.com"}) {
+            String raw = cm.getCookie(u);
+            if (raw == null || raw.isEmpty()) continue;
+            for (String pair : raw.split(";")) {
+                int eq = pair.indexOf('=');
+                if (eq <= 0) continue;
+                String k = pair.substring(0, eq).trim();
+                String v = pair.substring(eq + 1).trim();
+                if (!k.isEmpty() && !v.isEmpty()) merged.put(k, v);
+            }
+        }
         StringBuilder netscape = new StringBuilder("# Netscape HTTP Cookie File\n");
         long exp = (System.currentTimeMillis() / 1000L) + 31536000L;
-        for (Map.Entry<String, String> e : validatedCookies.entrySet()) {
-            netscape.append(".youtube.com\tTRUE\t/\tTRUE\t")
-                    .append(exp).append("\t")
-                    .append(e.getKey()).append("\t")
-                    .append(e.getValue()).append("\n");
-            netscape.append("www.youtube.com\tFALSE\t/\tTRUE\t")
-                    .append(exp).append("\t")
-                    .append(e.getKey()).append("\t")
-                    .append(e.getValue()).append("\n");
+        for (Map.Entry<String, String> e : merged.entrySet()) {
+            for (String domain : new String[]{".youtube.com", "www.youtube.com", "m.youtube.com", ".google.com"}) {
+                boolean sub = domain.startsWith(".");
+                netscape.append(domain).append("\t").append(sub ? "TRUE" : "FALSE").append("\t/\tTRUE\t")
+                        .append(exp).append("\t")
+                        .append(e.getKey()).append("\t")
+                        .append(e.getValue()).append("\n");
+            }
         }
         try {
             StudioEngine.saveEncryptedCookies(this, netscape.toString());
@@ -272,6 +304,8 @@ public class YouTubeLoginActivity extends Activity {
         } catch (Exception e) {
             bottomStatusView.setText("Failed to encrypt/save session: " + e.getMessage());
             bottomStatusView.setTextColor(Color.parseColor("#EF4444"));
+            saveSessionBtn.setEnabled(true);
+            saveSessionBtn.setAlpha(1.0f);
         }
     }
 

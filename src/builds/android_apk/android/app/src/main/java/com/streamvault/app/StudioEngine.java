@@ -91,6 +91,12 @@ public class StudioEngine extends Plugin {
     }
 
     public static void addArgsList(YoutubeDLRequest req, List<String> list) {
+        if (PoTokenGenerator.isRunning()) {
+            String pluginDir = PoTokenGenerator.getPluginDir(null);
+            if (pluginDir != null && !pluginDir.isEmpty()) {
+                req.addOption("--plugin-dirs", pluginDir);
+            }
+        }
         if (list == null) return;
         for (int i = 0; i < list.size(); i++) {
             String a = list.get(i);
@@ -312,6 +318,7 @@ public class StudioEngine extends Plugin {
                     initAria2cMs = System.currentTimeMillis() - t;
                     ready = true;
                 }
+                PoTokenGenerator.start(app);
                 long cookiesStart = System.currentTimeMillis();
                 android.content.SharedPreferences prefs = getContext()
                         .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE);
@@ -349,6 +356,8 @@ public class StudioEngine extends Plugin {
                 r.put("jsRuntime", hasQjs);
                 r.put("ffmpegReady", ffmpegReady);
                 r.put("aria2cReady", aria2cReady);
+                r.put("poTokenServer", PoTokenGenerator.isRunning());
+                r.put("poTokenPort", PoTokenGenerator.getPort());
                 r.put("timings", timings);
                 call.resolve(r);
             } catch (Throwable e) {
@@ -366,6 +375,7 @@ public class StudioEngine extends Plugin {
         pool.execute(() -> {
             engineLock.readLock().lock();
             try {
+                PoTokenGenerator.start(getContext());
                 YoutubeDLRequest req = new YoutubeDLRequest(url);
                 req.addOption("-J");
                 addArgs(req, args);
@@ -389,6 +399,7 @@ public class StudioEngine extends Plugin {
         pool.execute(() -> {
             engineLock.readLock().lock();
             try {
+                PoTokenGenerator.start(getContext());
                 YoutubeDLRequest req = new YoutubeDLRequest(url);
                 addArgs(req, args);
                 YoutubeDLResponse res = YoutubeDL.getInstance().execute(req, id, (progress, eta, line) -> {

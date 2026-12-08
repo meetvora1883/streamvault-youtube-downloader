@@ -34,6 +34,7 @@ fs.mkdirSync(pkgDir, { recursive: true });
 const javaFiles = [
   'MainActivity.java',
   'StudioEngine.java',
+  'PoTokenGenerator.java',
   'ThumbnailProcessor.java',
   'NotificationActionReceiver.java',
   'DownloadForegroundService.java',
@@ -83,6 +84,22 @@ fs.copyFileSync(
   path.join(nativeDir, 'res', 'xml', 'shortcuts.xml'),
   path.join(xmlDir, 'shortcuts.xml')
 );
+
+// 2b. Copy native/assets (po_token.html & yt_dlp_plugins/) into android/app/src/main/assets/
+function copyRecursive(src, dst) {
+  if (!fs.existsSync(src)) return;
+  const st = fs.statSync(src);
+  if (st.isDirectory()) {
+    fs.mkdirSync(dst, { recursive: true });
+    for (const entry of fs.readdirSync(src)) {
+      copyRecursive(path.join(src, entry), path.join(dst, entry));
+    }
+  } else {
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst);
+  }
+}
+copyRecursive(path.join(nativeDir, 'assets'), path.join(mainDir, 'assets'));
 
 // 3. Update strings.xml with StreamVault branding and shortcut labels
 const stringsPath = path.join(resDir, 'values', 'strings.xml');

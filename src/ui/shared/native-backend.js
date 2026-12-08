@@ -7,7 +7,7 @@
   const N = S.native = { active: !!(plugin && (!cap.isNativePlatform || cap.isNativePlatform())) };
   if (!N.active) return;
   const E = (m, status = 400) => Object.assign(new Error(m), { status });
-  const DEFAULTS = { download_dir: 'auto', max_concurrent: 1, auth_mode: 'standard', container: 'mp4', video_codec: 'any', audio_format: 'mp3', audio_bitrate: '320', output_template: '%(title)s [%(id)s].%(ext)s', playlist: false, subtitles: false, subtitle_langs: 'en', embed_metadata: true, embed_thumbnail: true, retries: 3, retry_delay: 5, timeout: 12, proxy: '', po_token: '', cookie_browser: 'none', language: 'en', theme: 'obsidian', auto_update_check: false, sidebar_collapsed: false };
+  const DEFAULTS = { download_dir: 'auto', max_concurrent: 1, auth_mode: 'standard', container: 'mp4', video_codec: 'any', audio_format: 'mp3', audio_bitrate: '320', output_template: '%(title)s [%(id)s].%(ext)s', playlist: false, subtitles: false, subtitle_langs: 'en', embed_metadata: true, embed_thumbnail: true, aria2c: false, retries: 3, retry_delay: 5, timeout: 12, proxy: '', po_token: '', cookie_browser: 'none', language: 'en', theme: 'obsidian', auto_update_check: false, sidebar_collapsed: false };
   const LIM = { max_concurrent: [1, 8], retries: [0, 20], retry_delay: [0, 300], timeout: [5, 300] };
   const ENUM = { auth_mode: ['standard', 'authenticated'], container: ['mp4', 'mkv', 'webm'], video_codec: ['any', 'avc1', 'vp9', 'av01'], audio_format: ['mp3', 'm4a', 'original'], audio_bitrate: ['320', '256', '192', '128'], language: ['en', 'es', 'fr', 'de', 'pt', 'hi', 'ja'], cookie_browser: ['none'] };
   const ACTIVE = ['FETCHING INFO', 'DOWNLOADING', 'MERGING', 'EMBEDDING METADATA'], TERMINAL = ['COMPLETED', 'STOPPED', 'ERROR'];
@@ -163,6 +163,7 @@
     const s = settings;
     const a = [...netArgs(false), '-f', selector(t), '-o', `${dir}/${s.output_template}`, '--progress', '--newline', '--no-mtime'];
     a.push('--buffer-size', '16K', '--continue', '--retries', String(s.retries), '--fragment-retries', String(s.retries), '--print', 'after_move:filepath', '--no-simulate');
+    if (s.aria2c && engine.aria2cReady) a.push('--downloader', 'libaria2c.so', '--downloader-args', 'aria2c:-x 8 -k 1M');
     if (!(t.playlist && s.playlist)) a.push('--no-playlist');
     const container = t.container || s.container;
     const audioFmt = t.audio_format || s.audio_format;
@@ -298,7 +299,7 @@
   };
   async function config() {
     let free = null; try { free = (await plugin.storageInfo()).free; } catch { }
-    return { version: '3.12.0', ffmpeg: true, js_runtime: engine.jsRuntime, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, auth_mode: settings.auth_mode || 'standard', cookies: engine.cookies, account_email: engine.accountEmail || '', last_verified: engine.lastVerified || 0, download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
+    return { version: '3.14.0', ffmpeg: true, js_runtime: engine.jsRuntime, po_token_server: !!engine.poTokenServer, aria2c_ready: !!engine.aria2cReady, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, auth_mode: settings.auth_mode || 'standard', cookies: engine.cookies, account_email: engine.accountEmail || '', last_verified: engine.lastVerified || 0, download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
   }
   const inFlightInfo = new Map();
   const normCacheUrl = (u) => {
@@ -325,7 +326,7 @@
       let r;
       try {
         emitFetchLog('TIMING', 'PROCESS_START', `Starting single authoritative yt-dlp extraction (${isAuth ? 'Authenticated' : 'Standard'})`, t0);
-        r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true)] });
+        r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', '--skip-download', ...netArgs(true)] });
       } catch (e) {
         const raw = String(e && e.message || e || '');
         const msg = friendly(raw);
@@ -411,7 +412,7 @@
         if (wc && wc.client) { engine.workingClient = wc.client; sv('working_client', wc.client); }
       }
     } catch { }
-    engine = { ...engine, downloadDir: r.downloadDir, downloadSubdir: subdirInfo.subdir || 'StreamVault', downloadSubdirDisplay: subdirInfo.display || 'Downloads/StreamVault', cookies: !!r.cookies, accountEmail: r.accountEmail || '', lastVerified: r.lastVerified || 0, cookiesPath: r.cookiesPath, ytdlp: r.ytdlpVersion || engine.ytdlp, jsRuntime: !!r.jsRuntime, ffmpegReady: r.ffmpegReady !== false, aria2cReady: !!r.aria2cReady, timings: r.timings || {} };
+    engine = { ...engine, downloadDir: r.downloadDir, downloadSubdir: subdirInfo.subdir || 'StreamVault', downloadSubdirDisplay: subdirInfo.display || 'Downloads/StreamVault', cookies: !!r.cookies, accountEmail: r.accountEmail || '', lastVerified: r.lastVerified || 0, cookiesPath: r.cookiesPath, ytdlp: r.ytdlpVersion || engine.ytdlp, jsRuntime: !!r.jsRuntime, ffmpegReady: r.ffmpegReady !== false, aria2cReady: !!r.aria2cReady, poTokenServer: !!r.poTokenServer, timings: r.timings || {} };
     try {
       if (plugin.getNativeTasks) {
         const res = await plugin.getNativeTasks();
