@@ -170,6 +170,35 @@ ipcMain.handle('dialog:folder', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
   return r.canceled ? null : r.filePaths[0];
 });
+ipcMain.handle('dialog:saveTheme', async (e, { filename, json } = {}) => {
+  const safeName = String(filename || 'theme.studio-theme.json').replace(/[<>:"/\\|?*]+/g, '-');
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Export StreamVault Theme',
+    defaultPath: safeName,
+    filters: [{ name: 'StreamVault Theme', extensions: ['studio-theme.json', 'json'] }],
+  });
+  if (r.canceled || !r.filePath) return { canceled: true };
+  fs.writeFileSync(r.filePath, String(json || ''), 'utf8');
+  return { canceled: false, filePath: r.filePath };
+});
+ipcMain.handle('dialog:openTheme', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Import StreamVault Theme',
+    properties: ['openFile'],
+    filters: [{ name: 'StreamVault Theme', extensions: ['studio-theme.json', 'json'] }],
+  });
+  if (r.canceled || !r.filePaths || !r.filePaths[0]) return { canceled: true };
+  const fp = r.filePaths[0];
+  const lower = fp.toLowerCase();
+  if (!lower.endsWith('.json') && !lower.endsWith('.studio-theme.json')) {
+    throw new Error('Unsupported file extension. Choose a .studio-theme.json or .json file.');
+  }
+  const st = fs.statSync(fp);
+  if (st.size > 2 * 1024 * 1024) {
+    throw new Error('Theme file is too large (max 2 MB).');
+  }
+  return { canceled: false, filename: path.basename(fp), text: fs.readFileSync(fp, 'utf8') };
+});
 ipcMain.handle('shell:show', (e, p) => { if (typeof p === 'string' && fs.existsSync(p)) shell.showItemInFolder(p); });
 ipcMain.handle('shell:open', (e, p) => { if (typeof p === 'string' && fs.existsSync(p)) shell.openPath(p); });
 ipcMain.handle('notify:task', (e, t) => {

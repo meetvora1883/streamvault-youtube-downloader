@@ -102,7 +102,7 @@
         } catch {}
       }
       dot.className = 'dot ' + (online ? 'on' : 'off');
-      txt.textContent = online ? 'On-Device • Ready' : 'Offline';
+      txt.textContent = online ? 'Online' : 'Offline';
       if (showToast) {
         S.toast.show({
           type: online ? 'success' : 'warning',
@@ -233,44 +233,18 @@
     document.addEventListener('sv-boot-state', () => renderBatteryBanner());
   }
 
-  /* ---------- Floating Clipboard YouTube Link Pill ---------- */
-  let lastClipUrl = '';
-  async function checkClipboardForLink() {
-    let text = '';
+  /* ---------- Explicit User-Triggered Clipboard Access Only ---------- */
+  async function readClipboardExplicit() {
     try {
       if (CapClip && CapClip.read) {
         const r = await CapClip.read();
-        text = (r && r.value) || '';
-      } else if (navigator.clipboard && navigator.clipboard.readText) {
-        text = await navigator.clipboard.readText();
+        return ((r && r.value) || '').trim();
       }
-    } catch {
-      return;
-    }
-    text = (text || '').trim();
-    if (!text || text === lastClipUrl) return;
-    if (!/^https?:\/\/(www\.)?(youtube\.com|youtu\.be|music\.youtube\.com|vimeo\.com|tiktok\.com|instagram\.com|x\.com|twitter\.com)\//i.test(text)) {
-      return;
-    }
-    lastClipUrl = text;
-    showClipboardPill(text);
-  }
-
-  function showClipboardPill(url) {
-    const old = document.getElementById('sv-clip-pill');
-    if (old) old.remove();
-    const pill = document.createElement('button');
-    pill.id = 'sv-clip-pill';
-    pill.type = 'button';
-    pill.className = 'sv-clip-pill';
-    pill.innerHTML = `<span>YouTube / Media link detected — <b>Tap to Fetch</b></span>`;
-    pill.onclick = () => {
-      haptic('MEDIUM');
-      pill.remove();
-      applyIncomingUrl(url, true);
-    };
-    document.body.appendChild(pill);
-    setTimeout(() => pill.remove(), 12000);
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        return (await navigator.clipboard.readText()).trim();
+      }
+    } catch {}
+    return '';
   }
 
   function applyIncomingUrl(url, autoFetch) {
@@ -435,7 +409,6 @@
 
     CapApp.addListener('appStateChange', ({ isActive }) => {
       if (isActive) {
-        checkClipboardForLink();
         pingAndUpdatePill(false);
       }
     });
@@ -529,7 +502,6 @@
         }
       } catch {}
     }
-    setTimeout(checkClipboardForLink, 800);
   }
 
   S.mobile = {
@@ -537,6 +509,9 @@
     getPrefs() { return { ...prefs }; },
     savePrefs,
     haptic,
+    clipboard: {
+      readExplicit: readClipboardExplicit,
+    },
     battery: {
       refresh: refreshBatteryOptimization,
       getState: () => ({ ...batteryState }),

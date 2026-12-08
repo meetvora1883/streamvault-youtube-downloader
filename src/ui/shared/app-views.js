@@ -664,31 +664,69 @@
   };
 
   /* ----- theme studio ----- */
-  let draft = null, editingId = null;
+  let draft = null, editingId = null, draftUndo = [];
   views.themes = (v) => {
     const tm = S.themes; const start = tm.custom.find((t) => t.id === tm.current);
-    if (!draft) { draft = start ? { ...tm.DEFAULT_CUSTOM, ...start.vars } : fromBuiltin(); editingId = start ? start.id : null; }
-    v.innerHTML = `<div class="view-head"><h1>Theme Studio</h1><span class="sp"></span><button class="btn sm secondary" id="imp">Import</button><button class="btn sm secondary" id="exp">Export</button><input type="file" id="impf" accept=".json,application/json" hidden></div>
+    if (!draft) { draft = start ? { ...tm.DEFAULT_CUSTOM, ...start.vars } : fromBuiltin(); editingId = start ? start.id : null; draftUndo = []; }
+    const pushUndo = () => { draftUndo.push({ ...draft }); if (draftUndo.length > 25) draftUndo.shift(); };
+    v.innerHTML = `<div class="view-head"><h1>Theme Studio</h1><span class="sp"></span><button class="btn sm secondary" id="imp">Import</button><button class="btn sm secondary" id="exp">Export</button></div>
     <div class="card"><h3 style="margin-bottom:10px">Built-in themes</h3><div class="swatches" id="sw"></div></div>
     <div class="studio"><div class="card" id="ctl"></div><div class="list"><div class="card" id="pvw"></div><div class="card"><h3 style="margin-bottom:10px">Your themes</h3><div class="list" id="mine"></div></div></div></div>`;
-    const sw = $('#sw', v); tm.BUILTIN.forEach((t) => { const b = h(`<button class="sw" aria-pressed="${tm.current === t.id}"><i style="background:linear-gradient(135deg,${t.sw[1]},${t.sw[2]});box-shadow:inset 0 0 0 14px ${t.sw[0]}00"></i>${esc(t.name)}</button>`); b.firstChild.style.background = `linear-gradient(90deg,${t.sw[0]} 40%,${t.sw[1]} 40% 70%,${t.sw[2]} 70%)`; b.onclick = () => { tm.apply(t.id); patchSettings({ theme: t.id }, true).catch(() => { }); draft = fromBuiltin(); editingId = null; views.themes(v); }; sw.append(b); });
+    const sw = $('#sw', v); tm.BUILTIN.forEach((t) => { const b = h(`<button class="sw" aria-pressed="${tm.current === t.id}"><i style="background:linear-gradient(135deg,${t.sw[1]},${t.sw[2]});box-shadow:inset 0 0 0 14px ${t.sw[0]}00"></i>${esc(t.name)}</button>`); b.firstChild.style.background = `linear-gradient(90deg,${t.sw[0]} 40%,${t.sw[1]} 40% 70%,${t.sw[2]} 70%)`; b.onclick = () => { tm.apply(t.id); patchSettings({ theme: t.id }, true).catch(() => { }); draft = fromBuiltin(); editingId = null; draftUndo = []; views.themes(v); }; sw.append(b); });
     const c = $('#ctl', v); const ctl = (label, el) => { const r = h(`<div class="ctl-row"><label>${label}</label><div></div></div>`); $('div', r).append(el); c.append(r); };
-    const color = (k, label) => { const i = h(`<input type="color" aria-label="${label}">`); i.value = hex(draft[k]); i.oninput = () => { draft[k] = i.value; tm.preview(draft); }; ctl(label, i); };
+    const color = (k, label) => {
+      const btn = h(`<button type="button" class="acp-btn" aria-label="${esc(label)}"><span class="acp-btn-dot" style="background:${esc(draft[k])}"></span><span>${esc(String(draft[k]).toUpperCase())}</span></button>`);
+      btn.onclick = async () => {
+        const before = { ...draft };
+        const res = await S.ColorPicker.open({
+          label,
+          value: draft[k],
+          defaultValue: tm.DEFAULT_CUSTOM[k],
+          onChange: (col) => {
+            draft[k] = col;
+            btn.querySelector('.acp-btn-dot').style.background = col;
+            btn.querySelector('span:last-child').textContent = String(col).toUpperCase();
+            tm.preview(draft);
+          },
+          onApplyPalette: (pName, cols) => {
+            pushUndo();
+            tm.COLOR_KEYS.forEach((ck, idx) => { if (cols[idx]) draft[ck] = cols[idx]; });
+            tm.preview(draft);
+          },
+        });
+        if (res) { draftUndo.push(before); views.themes(v); }
+      };
+      ctl(label, btn);
+    };
     c.append(h('<h3 style="margin-bottom:6px">Customize</h3>'));
     [['--bg', 'Background'], ['--surface', 'Surface'], ['--accent', 'Primary accent'], ['--accent-2', 'Secondary accent'], ['--text', 'Text'], ['--border', 'Border'], ['--success', 'Success'], ['--warning', 'Warning'], ['--error', 'Error']].forEach(([k, l]) => color(k, l));
     const rng = (k, l, min, max, unit = '') => { const w = h(`<div class="row"><input type="range" min="${min}" max="${max}" aria-label="${l}"><span class="dim tnum" style="width:44px;text-align:right"></span></div>`); const i = $('input', w), o = $('span', w); i.value = draft[k]; o.textContent = draft[k] + unit; i.oninput = () => { draft[k] = +i.value; o.textContent = i.value + unit; tm.preview(draft); }; ctl(l, w); };
     rng('--radius', 'Corner radius', 2, 24, 'px'); rng('--glass', 'Glass intensity', 0, 100, '%'); rng('--blur', 'Blur', 0, 40, 'px'); rng('--shadow', 'Shadow', 0, 100, '%'); rng('--motion', 'Animation', 0, 150, '%');
-    const f = document.createElement('div'); dd(f, { options: Object.keys(tm.FONTS).map((k) => ({ value: k, label: { system: 'System (Segoe UI)', serif: 'Serif', mono: 'Monospace', rounded: 'Rounded', humanist: 'Humanist' }[k] })), value: draft['--font'], ariaLabel: 'Font', onChange: (x) => { draft['--font'] = x; tm.preview(draft); } }); ctl('Font', f);
-    const d = document.createElement('div'); dd(d, { options: [{ value: 'comfortable', label: 'Comfortable' }, { value: 'compact', label: 'Compact' }], value: draft['--density'], ariaLabel: 'Spacing', onChange: (x) => { draft['--density'] = x; tm.preview(draft); } }); ctl('Spacing', d);
+    const f = document.createElement('div'); dd(f, { options: Object.keys(tm.FONTS).map((k) => ({ value: k, label: { system: 'System (Segoe UI)', serif: 'Serif', mono: 'Monospace', rounded: 'Rounded', humanist: 'Humanist' }[k] })), value: draft['--font'], ariaLabel: 'Font', onChange: (x) => { pushUndo(); draft['--font'] = x; tm.preview(draft); } }); ctl('Font', f);
+    const d = document.createElement('div'); dd(d, { options: [{ value: 'comfortable', label: 'Comfortable' }, { value: 'compact', label: 'Compact' }], value: draft['--density'], ariaLabel: 'Spacing', onChange: (x) => { pushUndo(); draft['--density'] = x; tm.preview(draft); } }); ctl('Spacing', d);
     const bar = h('<div class="row wrap" style="margin-top:14px"></div>'); const mk = (label, cls, fn) => { const b = h(`<button class="btn sm ${cls}">${label}</button>`); b.onclick = fn; bar.append(b); };
     mk('Save as new', 'primary', async () => { const n = await askName('Save theme', 'My theme'); if (!n) return; try { editingId = await tm.save(n, draft); tm.apply(editingId); patchSettings({ theme: editingId }, true).catch(() => { }); say('success', 'Theme saved', n); views.themes(v); } catch (e) { fail(e); } });
     if (editingId) { mk('Update', 'secondary', async () => { const t = tm.custom.find((x) => x.id === editingId); try { await tm.save(t.name, draft, editingId); say('success', 'Theme updated', t.name); views.themes(v); } catch (e) { fail(e); } }); mk('Rename', 'secondary', async () => { const t = tm.custom.find((x) => x.id === editingId); const n = await askName('Rename theme', t.name); if (!n) return; try { await tm.save(n, t.vars, editingId); views.themes(v); } catch (e) { fail(e); } }); }
-    mk('Reset to default', 'ghost', () => { draft = { ...tm.DEFAULT_CUSTOM }; editingId = null; tm.apply('obsidian', false); views.themes(v); say('info', 'Reset', 'Editor reset to Obsidian values'); }); c.append(bar);
+    if (draftUndo.length) { mk('Undo', 'ghost', () => { draft = draftUndo.pop(); tm.preview(draft); views.themes(v); }); }
+    mk('Reset to default', 'ghost', () => { pushUndo(); draft = { ...tm.DEFAULT_CUSTOM }; editingId = null; tm.apply('obsidian', false); views.themes(v); say('info', 'Reset', 'Editor reset to Obsidian values'); }); c.append(bar);
     $('#pvw', v).innerHTML = `<h3 style="margin-bottom:12px">Live preview</h3><div class="list"><div class="task active"><div class="t"><div class="th"></div><div><div class="title">Sample video title</div><span class="badge live">Downloading · 64%</span></div></div><div class="progress"><i style="width:64%"></i></div><div class="meta"><span>412.5 MB / 2.40 GB</span><span>18.6 MB/s</span><span>1h 12m 30s</span></div></div><div class="row wrap"><button class="btn primary">Primary</button><button class="btn secondary">Secondary</button><button class="btn danger">Danger</button><span class="badge ok">Success</span><span class="badge warn">Warning</span><span class="badge err">Error</span></div></div>`;
     const mine = $('#mine', v); if (!tm.custom.length) mine.innerHTML = '<div class="dim">No saved themes yet. Adjust the controls and choose Save as new.</div>';
-    tm.custom.forEach((t) => { const r = h(`<div class="row"><span class="grow">${esc(t.name)}</span></div>`); const a = h('<button class="btn sm secondary">Apply</button>'); a.onclick = () => { tm.apply(t.id); patchSettings({ theme: t.id }, true).catch(() => { }); draft = { ...tm.DEFAULT_CUSTOM, ...t.vars }; editingId = t.id; views.themes(v); }; const x = h(`<button class="btn sm icon danger" aria-label="Delete ${esc(t.name)}">${icon('trash')}</button>`); x.onclick = async () => { if (!await S.modal.confirm({ title: 'Delete theme?', msg: `“${t.name}” will be removed.`, confirmLabel: 'Delete', danger: true })) return; try { await tm.remove(t.id); if (editingId === t.id) editingId = null; views.themes(v); } catch (e) { fail(e); } }; r.append(a, x); mine.append(r); });
-    $('#exp', v).onclick = () => { const t = { name: editingId ? tm.custom.find((x) => x.id === editingId).name : 'Studio theme', vars: draft }; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([tm.exportJSON(t)], { type: 'application/json' })); a.download = t.name.replace(/\W+/g, '-').toLowerCase() + '.studio-theme.json'; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
-    $('#imp', v).onclick = () => $('#impf', v).click(); $('#impf', v).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; try { const t = tm.parseImport(await f.text()); editingId = await tm.save(t.name, t.vars); tm.apply(editingId); draft = { ...tm.DEFAULT_CUSTOM, ...t.vars }; say('success', 'Theme imported', t.name); views.themes(v); } catch (x) { fail(x); } };
+    tm.custom.forEach((t) => { const r = h(`<div class="row"><span class="grow">${esc(t.name)}</span></div>`); const a = h('<button class="btn sm secondary">Apply</button>'); a.onclick = () => { tm.apply(t.id); patchSettings({ theme: t.id }, true).catch(() => { }); draft = { ...tm.DEFAULT_CUSTOM, ...t.vars }; editingId = t.id; draftUndo = []; views.themes(v); }; const x = h(`<button class="btn sm icon danger" aria-label="Delete ${esc(t.name)}">${icon('trash')}</button>`); x.onclick = async () => { if (!await S.modal.confirm({ title: 'Delete theme?', msg: `“${t.name}” will be removed.`, confirmLabel: 'Delete', danger: true })) return; try { await tm.remove(t.id); if (editingId === t.id) editingId = null; views.themes(v); } catch (e) { fail(e); } }; r.append(a, x); mine.append(r); });
+    $('#exp', v).onclick = async () => {
+      const t = { name: editingId ? (tm.custom.find((x) => x.id === editingId)?.name || 'Studio Theme') : 'Studio Theme', vars: draft };
+      try { await tm.exportTheme(t); } catch (x) { fail(x); }
+    };
+    $('#imp', v).onclick = async () => {
+      try {
+        const res = await tm.importTheme();
+        if (!res) return;
+        editingId = res.id;
+        draft = { ...tm.DEFAULT_CUSTOM, ...res.vars };
+        draftUndo = [];
+        say('success', 'Theme imported', res.name);
+        views.themes(v);
+      } catch (x) { fail(x); }
+    };
   };
   function hex(x) { return /^#[0-9a-f]{6}$/i.test(x) ? x : '#000000'; }
   function fromBuiltin() { const cs = getComputedStyle(document.documentElement); const out = { ...S.themes.DEFAULT_CUSTOM }; ['--bg', '--surface', '--accent', '--accent-2', '--text', '--success', '--warning', '--error'].forEach((k) => { const v = cs.getPropertyValue(k).trim(); if (/^#[0-9a-f]{6}$/i.test(v)) out[k] = v; }); return out; }

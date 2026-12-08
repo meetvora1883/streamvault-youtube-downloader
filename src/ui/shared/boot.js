@@ -235,7 +235,17 @@
     S.ws.on('snapshot', (m) => { A.tasks = new Map(m.tasks.map((t) => [t.id, t])); I.renderQueues(); });
     S.ws.on('task', (m) => I.upsert(m.task));
     S.ws.on('removed', (m) => { A.tasks.delete(m.id); $$(`[data-id="${m.id}"]`).forEach((e) => e.remove()); I.renderQueues(); });
-    S.ws.on('completed', (m) => S.toast.show({ type: 'completed', title: 'Download ready', msg: m.task.title, ms: A.config.local ? 4200 : 15000, action: A.config.local ? undefined : { label: 'Save to device', fn: () => S.browserStudio.saveCopy(m.task.id) } }));
+    S.ws.on('completed', (m) => {
+      const id = m && m.task && m.task.id;
+      if (id && S.storage && !S.storage.markCompletedNotified(id)) return;
+      S.toast.show({
+        type: 'completed',
+        title: 'Download ready',
+        msg: m.task.title,
+        ms: (A.config.local || A.config.native) ? 4200 : 15000,
+        action: (A.config.local || A.config.native) ? undefined : { label: 'Save to device', fn: () => S.browserStudio.saveCopy(m.task.id) },
+      });
+    });
     S.ws.onStatus((v) => I.setOnline(v));
     document.addEventListener('visibilitychange', () => { if (!document.hidden) recover(); });
     addEventListener('online', recover); addEventListener('pageshow', (e) => e.persisted && recover());

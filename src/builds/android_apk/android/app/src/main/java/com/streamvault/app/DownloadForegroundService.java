@@ -115,6 +115,8 @@ public class DownloadForegroundService extends Service {
         public String durationText;
         public String thumbnailUrl;
         public String filepath;
+        public String storageState;
+        public String savedLocation;
         public boolean muted;
         public String error;
 
@@ -133,6 +135,8 @@ public class DownloadForegroundService extends Service {
             t.durationText = o.optString("duration_h", "");
             t.thumbnailUrl = o.optString("thumbnail", "");
             t.filepath = o.optString("filepath", "");
+            t.storageState = o.optString("storage_state", "");
+            t.savedLocation = o.optString("saved_location", "");
             t.muted = o.optBoolean("muted", false);
             t.error = o.optString("error", "");
             return t;
@@ -154,6 +158,8 @@ public class DownloadForegroundService extends Service {
                 o.put("duration_h", durationText);
                 o.put("thumbnail", thumbnailUrl);
                 o.put("filepath", filepath);
+                o.put("storage_state", storageState != null ? storageState : "");
+                o.put("saved_location", savedLocation != null ? savedLocation : "");
                 o.put("muted", muted);
                 o.put("error", error);
             } catch (Exception ignored) {}
@@ -613,9 +619,11 @@ public class DownloadForegroundService extends Service {
                     if (l.startsWith("/")) { fp = l; break; }
                 }
                 File f = !fp.isEmpty() ? new File(fp) : null;
-                if (f != null && f.isFile()) {
-                    String pubLoc = StudioEngine.saveFileToDestination(ctx, f);
+                if (f != null && f.isFile() && f.length() > 0) {
+                    String pubLoc = StudioEngine.saveFileToDestination(ctx, f, "auto");
                     snap.status = "COMPLETED";
+                    snap.storageState = "SAVED";
+                    snap.savedLocation = pubLoc;
                     snap.percent = 100;
                     snap.filepath = f.getAbsolutePath();
                     snap.total = f.length();
@@ -633,6 +641,7 @@ public class DownloadForegroundService extends Service {
         }
 
         snap.status = "ERROR";
+        snap.storageState = "FAILED";
         snap.speed = 0;
         snap.error = lastErr != null && lastErr.getMessage() != null ? lastErr.getMessage() : "Download failed";
         logDevEvent(ctx, id, t0, "error", "TASK_FAILED", snap.error);

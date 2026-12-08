@@ -745,36 +745,60 @@ public class StudioEngine extends Plugin {
         }
     }
 
+    private static final Object SAVE_LOCK = new Object();
+
     public static String saveFileToDestination(android.content.Context ctx, File src) throws Exception {
-        if ("saf".equals(getStorageMode(ctx))) {
-            String uriStr = getSafTreeUri(ctx);
-            if (!uriStr.isEmpty() && isSafUriAccessible(ctx, uriStr)) {
-                return saveFileToSafTree(ctx, src, Uri.parse(uriStr));
+        return saveFileToDestination(ctx, src, "auto");
+    }
+
+    public static String saveFileToDestination(android.content.Context ctx, File src, String conflictMode) throws Exception {
+        synchronized (SAVE_LOCK) {
+            if ("saf".equals(getStorageMode(ctx))) {
+                String uriStr = getSafTreeUri(ctx);
+                if (!uriStr.isEmpty() && isSafUriAccessible(ctx, uriStr)) {
+                    return saveFileToSafTree(ctx, src, Uri.parse(uriStr), conflictMode);
+                }
+                throw new Exception("Custom Android folder permission was revoked or is unavailable. Open Settings → Storage to restore access.");
             }
-            throw new Exception("Custom Android folder permission was revoked or is unavailable. Open Settings → Storage to restore access.");
+            return saveFileToPublicDownloads(ctx, src, conflictMode);
         }
-        return saveFileToPublicDownloads(ctx, src);
+    }
+
+    private static String[] splitNameExt(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) return new String[] { name.substring(0, dot), name.substring(dot) };
+        return new String[] { name, "" };
     }
 
     public static String saveFileToSafTree(android.content.Context ctx, File src, Uri treeUri) throws Exception {
+        return saveFileToSafTree(ctx, src, treeUri, "auto");
+    }
+
+    public static String saveFileToSafTree(android.content.Context ctx, File src, Uri treeUri, String conflictMode) throws Exception {
         if (src == null || !src.isFile()) throw new Exception("The file no longer exists");
         androidx.documentfile.provider.DocumentFile dir = androidx.documentfile.provider.DocumentFile.fromTreeUri(ctx, treeUri);
         if (dir == null || !dir.exists() || !dir.canWrite()) {
             throw new Exception("Selected folder is not writable");
         }
         String name = src.getName();
-        String base = name;
-        String ext = "";
-        int dot = name.lastIndexOf('.');
-        if (dot > 0) {
-            base = name.substring(0, dot);
-            ext = name.substring(dot);
+        String[] parts = splitNameExt(name);
+        String base = parts[0], ext = parts[1];
+        androidx.documentfile.provider.DocumentFile existing = dir.findFile(name);
+        if (existing != null) {
+            if ("auto".equals(conflictMode) && existing.length() == src.length()) {
+                return "Custom Folder/" + name;
+            }
+            if ("replace".equals(conflictMode)) {
+                existing.delete();
+            }
         }
         String candidate = name;
-        int idx = 1;
-        while (dir.findFile(candidate) != null && idx < 100) {
-            candidate = base + " (" + idx + ")" + ext;
-            idx++;
+        if (!"replace".equals(conflictMode)) {
+            int idx = 1;
+            while (dir.findFile(candidate) != null && idx < 100) {
+                candidate = base + " (" + idx + ")" + ext;
+                idx++;
+            }
         }
         String mimeType = mime(name);
         androidx.documentfile.provider.DocumentFile target = dir.createFile(mimeType, candidate);
@@ -793,15 +817,63 @@ public class StudioEngine extends Plugin {
         return "Custom Folder/" + candidate;
     }
 
+    private static Uri findMediaStoreEntry(ContentResolver resolver, String displayName, String relPath) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
+        String[] proj = new String[] { MediaStore.MediaColumns._ID, MediaStore.MediaColumns.SIZE };
+        String sel = MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + "=?";
+        try (android.database.Cursor c = resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                proj,
+                sel,
+                new String[] { displayName, relPath.endsWith("/") ? relPath : (relPath + "/") },
+                null)) {
+            if (c != null && c.moveToFirst()) {
+                long id = c.getLong(0);
+                return android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id);
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
     public static String saveFileToPublicDownloads(android.content.Context ctx, File src) throws Exception {
+        return saveFileToPublicDownloads(ctx, src, "auto");
+    }
+
+    public static String saveFileToPublicDownloads(android.content.Context ctx, File src, String conflictMode) throws Exception {
         if (src == null || !src.isFile()) throw new Exception("The file no longer exists");
         String subdir = getSaveSubdir(ctx);
         String mimeType = mime(src.getName());
         ContentResolver resolver = ctx.getContentResolver();
-        ContentValues v = new ContentValues();
-        v.put(MediaStore.MediaColumns.DISPLAY_NAME, src.getName());
-        v.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
         String relPath = subdir.isEmpty() ? Environment.DIRECTORY_DOWNLOADS : (Environment.DIRECTORY_DOWNLOADS + "/" + subdir);
+        String targetName = src.getName();
+        String[] parts = splitNameExt(targetName);
+        Uri existing = findMediaStoreEntry(resolver, targetName, relPath);
+        File publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+        File targetDir = subdir.isEmpty() ? publicDir : new File(publicDir, subdir);
+        if (existing != null) {
+            if ("auto".equals(conflictMode)) {
+                File existingFile = new File(targetDir, targetName);
+                if (existingFile.isFile() && existingFile.length() == src.length()) {
+                    return (subdir.isEmpty() ? "Downloads/" : ("Downloads/" + subdir + "/")) + targetName;
+                }
+            }
+            if ("replace".equals(conflictMode)) {
+                try { resolver.delete(existing, null, null); } catch (Exception ignored) {}
+            } else {
+                int idx = 1;
+                while (idx < 100) {
+                    String cand = parts[0] + " (" + idx + ")" + parts[1];
+                    if (findMediaStoreEntry(resolver, cand, relPath) == null && !new File(targetDir, cand).exists()) {
+                        targetName = cand;
+                        break;
+                    }
+                    idx++;
+                }
+            }
+        }
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.MediaColumns.DISPLAY_NAME, targetName);
+        v.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
         v.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
         Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
         if (uri == null) throw new Exception("Couldn't create the file in Downloads");
@@ -811,12 +883,48 @@ public class StudioEngine extends Plugin {
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         }
-        File publicFile = new File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-            (subdir.isEmpty() ? "" : subdir + "/") + src.getName()
-        );
+        File publicFile = new File(targetDir, targetName);
         MediaScannerConnection.scanFile(ctx, new String[]{ publicFile.getAbsolutePath() }, new String[]{ mimeType }, null);
-        return (subdir.isEmpty() ? "Downloads/" : ("Downloads/" + subdir + "/")) + src.getName();
+        return (subdir.isEmpty() ? "Downloads/" : ("Downloads/" + subdir + "/")) + targetName;
+    }
+
+    @PluginMethod
+    public void checkDestinationExists(final PluginCall call) {
+        pool.execute(() -> {
+            try {
+                File src = inside(call.getString("path"));
+                String name = src.getName();
+                boolean exists = false;
+                String loc = "";
+                if ("saf".equals(getStorageMode(getContext()))) {
+                    String uriStr = getSafTreeUri(getContext());
+                    if (!uriStr.isEmpty() && isSafUriAccessible(getContext(), uriStr)) {
+                        androidx.documentfile.provider.DocumentFile dir = androidx.documentfile.provider.DocumentFile.fromTreeUri(getContext(), Uri.parse(uriStr));
+                        if (dir != null && dir.findFile(name) != null) {
+                            exists = true;
+                            loc = "Custom Folder/" + name;
+                        }
+                    }
+                } else {
+                    String subdir = getSaveSubdir(getContext());
+                    String relPath = subdir.isEmpty() ? Environment.DIRECTORY_DOWNLOADS : (Environment.DIRECTORY_DOWNLOADS + "/" + subdir);
+                    Uri existing = findMediaStoreEntry(getContext().getContentResolver(), name, relPath);
+                    File pubDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                    File pubFile = new File(subdir.isEmpty() ? pubDir : new File(pubDir, subdir), name);
+                    if (existing != null || pubFile.isFile()) {
+                        exists = true;
+                        loc = (subdir.isEmpty() ? "Downloads/" : ("Downloads/" + subdir + "/")) + name;
+                    }
+                }
+                JSObject o = new JSObject();
+                o.put("exists", exists);
+                o.put("filename", name);
+                o.put("location", loc);
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(message(e));
+            }
+        });
     }
 
     @PluginMethod
@@ -824,9 +932,11 @@ public class StudioEngine extends Plugin {
         pool.execute(() -> {
             try {
                 File src = inside(call.getString("path"));
-                String loc = saveFileToPublicDownloads(getContext(), src);
+                String conflictMode = call.getString("conflictMode", "auto");
+                String loc = saveFileToDestination(getContext(), src, conflictMode);
                 JSObject o = new JSObject();
                 o.put("location", loc);
+                o.put("saved", true);
                 call.resolve(o);
             } catch (Exception e) {
                 call.reject(message(e));
@@ -909,6 +1019,167 @@ public class StudioEngine extends Plugin {
         r.put("display", "Custom Folder / " + label);
         r.put("accessible", isSafUriAccessible(getContext(), treeUri.toString()));
         call.resolve(r);
+    }
+
+    private String pendingThemeExportJson = null;
+
+    @PluginMethod
+    public void exportThemeFile(final PluginCall call) {
+        final String filename = sanitizeThemeFilename(call.getString("filename", "theme.studio-theme.json"));
+        final String json = call.getString("json", "");
+        final String mode = call.getString("mode", "save_as");
+        if (json == null || json.trim().isEmpty()) {
+            call.reject("Empty theme payload");
+            return;
+        }
+        if ("save_as".equals(mode)) {
+            pendingThemeExportJson = json;
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("application/json");
+            intent.putExtra(Intent.EXTRA_TITLE, filename);
+            startActivityForResult(call, intent, "onThemeExportResult");
+            return;
+        }
+        pool.execute(() -> {
+            try {
+                if ("share".equals(mode)) {
+                    File cacheFile = new File(getContext().getCacheDir(), filename);
+                    try (FileOutputStream fos = new FileOutputStream(cacheFile)) {
+                        fos.write(json.getBytes(StandardCharsets.UTF_8));
+                    }
+                    Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", cacheFile);
+                    Intent send = new Intent(Intent.ACTION_SEND);
+                    send.setType("application/json");
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    send.putExtra(Intent.EXTRA_SUBJECT, filename);
+                    send.setClipData(android.content.ClipData.newRawUri("theme", uri));
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    Intent chooser = Intent.createChooser(send, "Share StreamVault Theme");
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(chooser);
+                    JSObject o = new JSObject();
+                    o.put("shared", true);
+                    o.put("filename", filename);
+                    call.resolve(o);
+                    return;
+                }
+                File tmp = new File(getContext().getCacheDir(), filename);
+                try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                    fos.write(json.getBytes(StandardCharsets.UTF_8));
+                }
+                String loc = saveFileToDestination(getContext(), tmp, "new_copy");
+                tmp.delete();
+                JSObject o = new JSObject();
+                o.put("saved", true);
+                o.put("location", loc);
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(message(e));
+            }
+        });
+    }
+
+    @ActivityCallback
+    private void onThemeExportResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        String payload = pendingThemeExportJson;
+        pendingThemeExportJson = null;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            JSObject o = new JSObject();
+            o.put("canceled", true);
+            call.resolve(o);
+            return;
+        }
+        Uri uri = result.getData().getData();
+        pool.execute(() -> {
+            try (OutputStream out = getContext().getContentResolver().openOutputStream(uri)) {
+                if (out == null) throw new Exception("Unable to open destination file");
+                out.write((payload != null ? payload : "").getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                JSObject o = new JSObject();
+                o.put("canceled", false);
+                o.put("saved", true);
+                o.put("location", uri.toString());
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(message(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void importThemeFile(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {
+                "application/json",
+                "text/json",
+                "application/octet-stream",
+                "text/plain"
+        });
+        startActivityForResult(call, intent, "onThemeImportResult");
+    }
+
+    @ActivityCallback
+    private void onThemeImportResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            JSObject o = new JSObject();
+            o.put("canceled", true);
+            call.resolve(o);
+            return;
+        }
+        Uri uri = result.getData().getData();
+        pool.execute(() -> {
+            try {
+                String name = "theme.studio-theme.json";
+                long size = -1L;
+                try (android.database.Cursor c = getContext().getContentResolver().query(uri, null, null, null, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        int nameIdx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                        int sizeIdx = c.getColumnIndex(android.provider.OpenableColumns.SIZE);
+                        if (nameIdx >= 0) name = c.getString(nameIdx);
+                        if (sizeIdx >= 0 && !c.isNull(sizeIdx)) size = c.getLong(sizeIdx);
+                    }
+                }
+                String lower = name != null ? name.toLowerCase(Locale.US) : "";
+                if (!lower.endsWith(".json") && !lower.endsWith(".studio-theme.json")) {
+                    call.reject("Unsupported file extension. Choose a .studio-theme.json or .json file.");
+                    return;
+                }
+                if (size > 2L * 1024L * 1024L) {
+                    call.reject("Theme file is too large (max 2 MB).");
+                    return;
+                }
+                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                try (InputStream in = getContext().getContentResolver().openInputStream(uri)) {
+                    if (in == null) throw new Exception("Unable to read selected file");
+                    byte[] buf = new byte[8192];
+                    int n;
+                    int total = 0;
+                    while ((n = in.read(buf)) > 0) {
+                        total += n;
+                        if (total > 2 * 1024 * 1024) throw new Exception("Theme file is too large (max 2 MB).");
+                        bos.write(buf, 0, n);
+                    }
+                }
+                JSObject o = new JSObject();
+                o.put("canceled", false);
+                o.put("filename", name);
+                o.put("text", bos.toString("UTF-8"));
+                call.resolve(o);
+            } catch (Exception e) {
+                call.reject(message(e));
+            }
+        });
+    }
+
+    private static String sanitizeThemeFilename(String raw) {
+        String s = (raw == null ? "theme.studio-theme.json" : raw.trim()).replaceAll("[^A-Za-z0-9._-]+", "-");
+        if (!s.toLowerCase(Locale.US).endsWith(".json")) s = s + ".studio-theme.json";
+        return s;
     }
 
     @PluginMethod

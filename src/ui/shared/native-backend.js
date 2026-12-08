@@ -178,7 +178,8 @@
   const eta = (s) => { if (s == null || s < 0) return null; s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return h ? `${h}h ${m}m ${x}s` : m ? `${m}m ${x}s` : `${x}s`; };
 
   /* ---------- queue ---------- */
-  const VIEW = ['id', 'url', 'title', 'channel', 'thumbnail', 'mode', 'height', 'codec', 'format_id', 'expected_bytes', 'container', 'audio_format', 'bitrate', 'status', 'stage', 'percent', 'downloaded', 'total', 'downloaded_h', 'total_h', 'speed', 'speed_h', 'eta', 'eta_h', 'duration_h', 'filepath', 'error', 'detail', 'created_at', 'playlist'];
+  const VIEW = ['id', 'url', 'title', 'channel', 'thumbnail', 'mode', 'height', 'codec', 'format_id', 'expected_bytes', 'container', 'audio_format', 'bitrate', 'status', 'stage', 'storage_state', 'saved_location', 'percent', 'downloaded', 'total', 'downloaded_h', 'total_h', 'speed', 'speed_h', 'eta', 'eta_h', 'duration_h', 'filepath', 'error', 'detail', 'created_at', 'playlist'];
+  const completedEmitted = new Set();
   const view = (t) => { const v = {}; VIEW.forEach((k) => v[k] = t[k] ?? null); const q = tasks.filter((x) => x.status === 'QUEUED'); const i = q.indexOf(t); v.queue_pos = i >= 0 ? i + 1 : null; return v; };
   const set = (t, patch, force = true) => { Object.assign(t, patch); saveTasks(); const n = Date.now(); if (!force && n - (lastEmit[t.id] || 0) < 250) return; lastEmit[t.id] = n; emit({ type: 'task', task: view(t) }); };
   const find = (id) => { const t = tasks.find((x) => x.id === id); if (!t) throw E('Task not found', 404); return t; };
@@ -232,6 +233,8 @@
       eta: snap.eta != null ? snap.eta : null,
       eta_h: snap.eta != null ? eta(snap.eta) : null,
       filepath: snap.filepath || t.filepath,
+      storage_state: snap.storage_state || (snap.status === 'COMPLETED' ? 'SAVED' : (snap.status === 'MERGING' || snap.status === 'EMBEDDING METADATA' ? 'PROCESSING' : (snap.status === 'ERROR' ? 'FAILED' : t.storage_state || 'DOWNLOADING'))),
+      saved_location: snap.saved_location || t.saved_location || '',
       error: snap.error ? (snap.status === 'ERROR' ? friendly(snap.error, t) : snap.error) : null,
       detail: snap.detail || null,
     };
@@ -244,9 +247,12 @@
     set(t, patch, TERMINAL.includes(patch.status) || patch.status === 'PAUSED' || !!snap.stage);
     if (patch.status === 'COMPLETED' && !wasCompleted && t.filepath) {
       history = history.filter((h) => h.id !== t.id);
-      history.unshift({ id: t.id, title: t.title, channel: t.channel, thumbnail: t.thumbnail, url: t.url, filepath: t.filepath, size: t.total || 0, format: (t.filepath.split('.').pop() || '').toLowerCase(), mode: t.mode, status: 'COMPLETED', completed_at: Date.now() / 1000 });
+      history.unshift({ id: t.id, title: t.title, channel: t.channel, thumbnail: t.thumbnail, url: t.url, filepath: t.filepath, storage_state: patch.storage_state || 'SAVED', saved_location: patch.saved_location || '', size: t.total || 0, format: (t.filepath.split('.').pop() || '').toLowerCase(), mode: t.mode, status: 'COMPLETED', completed_at: Date.now() / 1000 });
       history = history.slice(0, 1000); sv('history', history);
-      emit({ type: 'completed', task: view(t) });
+      if (!completedEmitted.has(t.id)) {
+        completedEmitted.add(t.id);
+        emit({ type: 'completed', task: view(t) });
+      }
       pump();
     } else if (TERMINAL.includes(patch.status)) {
       pump();
@@ -415,7 +421,30 @@
     pump();
     return r;
   };
-  N.save = async (id) => { const h = hist(id); try { const r = await plugin.saveToDownloads({ path: h.filepath }); S.toast.show({ type: 'success', title: 'Saved to your phone', msg: r.location || 'Downloads/StreamVault' }); } catch (e) { S.toast.show({ type: 'error', title: 'Couldn’t save the file', msg: e.message }); } };
+  N.save = async (id, conflictMode) => {
+    const h = hist(id);
+    if (!conflictMode && plugin.checkDestinationExists) {
+      const chk = await plugin.checkDestinationExists({ path: h.filepath });
+      if (chk && chk.exists && S.storage && S.storage.promptDuplicateFile) {
+        return S.storage.promptDuplicateFile({
+          filename: chk.filename || (h.filepath || '').split('/').pop(),
+          location: chk.location || engine.downloadSubdirDisplay || 'Downloads/StreamVault',
+          onOpen: () => N.open(id),
+          onReplace: () => N.save(id, 'replace'),
+          onNewCopy: () => N.save(id, 'new_copy'),
+        });
+      }
+    }
+    try {
+      const r = await plugin.saveToDownloads({ path: h.filepath, conflictMode: conflictMode || 'auto' });
+      h.storage_state = 'SAVED';
+      h.saved_location = r.location || h.saved_location || 'Downloads/StreamVault';
+      sv('history', history);
+      S.toast.show({ type: 'success', title: 'Saved to your phone', msg: h.saved_location });
+    } catch (e) {
+      S.toast.show({ type: 'error', title: 'Couldn’t save the file', msg: e.message });
+    }
+  };
   N.open = async (id) => { const t = tasks.find((x) => x.id === id) || history.find((x) => x.id === id); if (!t || !t.filepath) throw E('File not found', 404); await plugin.openFile({ path: t.filepath }); };
   N.share = async (id) => { const t = tasks.find((x) => x.id === id) || history.find((x) => x.id === id); if (!t || !t.filepath) throw E('File not found', 404); await plugin.shareFile({ path: t.filepath, title: t.title || 'StreamVault Media' }); };
   N.openYouTubeApp = async () => { if (plugin.openYouTubeApp) return plugin.openYouTubeApp(); };

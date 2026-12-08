@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('studioNative', {
   windowControl: (a) => ipcRenderer.invoke('win:control', a),
   pickFolder: () => ipcRenderer.invoke('dialog:folder'),
+  saveThemeFile: (p) => ipcRenderer.invoke('dialog:saveTheme', p),
+  openThemeFile: () => ipcRenderer.invoke('dialog:openTheme'),
   showItem: (p) => ipcRenderer.invoke('shell:show', p),
   openPath: (p) => ipcRenderer.invoke('shell:open', p),
   notifyTask: (t) => ipcRenderer.invoke('notify:task', t),
