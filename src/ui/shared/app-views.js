@@ -321,26 +321,76 @@
         });
       };
       if (A.config.native) {
-        const signedLabel = A.config.account_email
-          ? `Signed In (${A.config.account_email})`
-          : 'Signed In (Cookies Active)';
-        const badge = h(`<span class="badge ${A.config.cookies ? 'ok' : 'live'}">${A.config.cookies ? esc(signedLabel) : 'Cookieless Mode (Active — No Sign-In Needed)'}</span>`);
-        b.append(row('Authentication Mode', 'Public YouTube videos work automatically without signing in.', badge));
-        const opt1 = h(`<div class="row wrap"><button class="btn primary" id="ytlogin">Sign in to YouTube (Auto-Save)</button><button class="btn ghost danger" id="cd" ${A.config.cookies ? '' : 'disabled'}>Sign Out / Clear</button></div>`);
-        $('#ytlogin', opt1).onclick = async () => { try { const r = await S.api.post('/api/cookies/youtube-login'); if (r.cookies) { A.config.cookies = true; A.config.account_email = r.account_email || ''; say('success', 'YouTube signed in', A.config.account_email ? `Signed in as ${A.config.account_email}` : 'Session cookies saved for downloads'); I.route(); } else say('info', 'Sign-in cancelled', 'No cookies were saved'); } catch (x) { fail(x); } };
-        $('#cd', opt1).onclick = async () => { try { await S.api.del('/api/cookies'); A.config.cookies = false; A.config.account_email = ''; say('info', 'Cookies removed'); I.route(); } catch (x) { fail(x); } };
-        b.append(row('Option 1 — In-App YouTube Sign-In', 'Chrome websites use FedCM/Credential Manager, whereas YouTube downloads need youtube.com cookies.txt. Sign in once here to save cookies for 1 year.', opt1));
+        const isAuthMode = A.settings.auth_mode === 'authenticated';
+        const modeSel = sel('auth_mode', opt([
+          ['standard', 'Standard (Cookieless — Default)', 'Never reads or uses saved cookies; uses yt-dlp default extraction'],
+          ['authenticated', 'Authenticated (YouTube Session)', 'Uses your explicitly saved encrypted YouTube session cookies']
+        ]), 'Operating Mode');
+        b.append(row('Operating Mode', 'Standard mode is cookieless by default and never touches saved sessions.', modeSel));
+
+        const lv = A.config.last_verified ? S.fmtDate(A.config.last_verified / 1000) : (A.config.cookies ? 'Today' : 'Never');
+        const acctCard = h(`<div class="list" style="gap:10px;padding:12px;border:1px solid var(--border);border-radius:var(--radius);background:var(--surface-2,#0b0f17)">
+          <div class="row wrap" style="gap:8px;align-items:center"><b style="font-size:13px;letter-spacing:.04em">YOUTUBE ACCOUNT</b><span class="sp"></span><span class="badge ${A.config.cookies ? 'ok' : ''}">${A.config.cookies ? 'Connected' : 'Disconnected'}</span></div>
+          <div class="list" style="gap:4px;font-size:12.5px">
+            ${A.config.account_email ? `<div><span class="dim">Account:</span> <b>${esc(A.config.account_email)}</b></div>` : ''}
+            <div><span class="dim">Authentication:</span> <b>${A.config.cookies ? 'Validated' : 'Not Connected'}</b></div>
+            <div><span class="dim">Cookie Storage:</span> <b>Encrypted (Android Keystore)</b></div>
+            <div><span class="dim">Last Verified:</span> <b>${esc(lv)}</b></div>
+          </div>
+          <div class="dim" style="font-size:11.5px">Session cookies are equivalent to authentication credentials. Android’s CookieManager exposes name/value pairs only (not full browser metadata), and cookies are never logged or sent externally.</div>
+          <div class="row wrap" style="gap:8px;margin-top:4px">
+            <button type="button" class="btn primary" id="ytlogin">${A.config.cookies ? 'Refresh Session' : 'Open YouTube'}</button>
+            <button type="button" class="btn ghost danger" id="cd" ${A.config.cookies ? '' : 'disabled'}>Delete Session</button>
+          </div>
+        </div>`);
+        $('#ytlogin', acctCard).onclick = async () => {
+          try {
+            const r = await S.api.post('/api/cookies/youtube-login');
+            if (r.cookies) {
+              A.config.cookies = true;
+              A.config.account_email = r.account_email || '';
+              A.config.last_verified = Date.now();
+              if (!isAuthMode) {
+                await patchSettings({ auth_mode: 'authenticated' }, true);
+              }
+              say('success', 'YouTube Session Saved', A.config.account_email ? `Connected as ${A.config.account_email}` : 'Encrypted session ready');
+              I.route();
+            } else {
+              say('info', 'Not Saved', 'No YouTube session was saved.');
+            }
+          } catch (x) { fail(x); }
+        };
+        $('#cd', acctCard).onclick = async () => {
+          const ok = await S.modal.confirm({
+            title: 'Delete YouTube Session?',
+            msg: 'This will permanently delete the encrypted session and clear WebView cookies.',
+            confirmLabel: 'Delete Session',
+            danger: true
+          });
+          if (!ok) return;
+          try {
+            await S.api.del('/api/cookies');
+            A.config.cookies = false;
+            A.config.account_email = '';
+            A.config.last_verified = 0;
+            if (A.settings.auth_mode === 'authenticated') {
+              await patchSettings({ auth_mode: 'standard' }, true);
+            }
+            say('info', 'Session Deleted', 'Switched back to Standard Cookieless mode.');
+            I.route();
+          } catch (x) { fail(x); }
+        };
+        b.append(acctCard);
         const opt2 = h(`<div class="row wrap"><input type="file" accept=".txt" hidden id="cf"><button class="btn secondary" id="cb">${icon('save')}Import cookies.txt</button><button class="btn secondary" id="cp">Paste Cookie Text</button></div>`);
         $('#cb', opt2).onclick = () => $('#cf', opt2).click();
-        $('#cf', opt2).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); try { const r = await S.api.req('POST', '/api/cookies/upload', fd); A.config.cookies = true; say('success', 'Cookies saved', `${r.entries} entries stored privately for your session`); I.route(); } catch (x) { fail(x); } };
+        $('#cf', opt2).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append('file', f); try { const r = await S.api.req('POST', '/api/cookies/upload', fd); A.config.cookies = true; A.config.last_verified = Date.now(); say('success', 'Cookies encrypted & saved', `${r.entries} entries stored`); I.route(); } catch (x) { fail(x); } };
         $('#cp', opt2).onclick = openPasteModal;
-        b.append(row('Option 2 — Import or Paste cookies.txt', A.config.cookies ? 'Cookies are stored privately on-device. Contents are never shown.' : 'Netscape format, up to 1 MB.', opt2));
+        b.append(row('Manual Import (Optional)', A.config.cookies ? 'Encrypted on-device. Values are never shown.' : 'Netscape format, up to 1 MB.', opt2));
         const opt3 = h(`<div class="row wrap"><button class="btn secondary" id="ytct">Open Chrome Tab</button><button class="btn secondary" id="ytapp">Open YouTube App</button></div>`);
         $('#ytct', opt3).onclick = () => { S.native.openYouTubeCustomTab().catch((x) => fail(x)); };
         $('#ytapp', opt3).onclick = () => { S.native.openYouTubeApp().catch((x) => fail(x)); };
-        b.append(row('Option 3 — Browse or Share from YouTube', 'Android sandboxes external apps, so Chrome/YouTube cannot share cookies directly—use these to browse and Share links into StreamVault.', opt3));
-        b.append(row('YouTube PO Token (Optional)', 'Bypass GVS PO Token / SABR 403 blocks if needed (e.g. web.gvs+XXX or android.gvs+XXX).', txt('po_token', 'e.g. web.gvs+XXX')));
-        b.append(h(`<details class="errdet" style="margin-top:8px"><summary style="cursor:pointer;font-weight:600;font-size:13px">How to get cookies.txt (3 steps)</summary><ol class="dim" style="margin:8px 0 0 18px;font-size:12.5px;line-height:1.6"><li>Open YouTube in a browser (Chrome / Kiwi / Firefox) and sign in.</li><li>Export cookies in Netscape format using a <b>Get cookies.txt LOCALLY</b> extension (or tap <b>Sign in to YouTube</b> above).</li><li>Tap <b>Import cookies.txt</b> or <b>Paste Cookie Text</b> above.</li></ol></details>`));
+        b.append(row('Browse or Share from YouTube', 'Android sandboxes external apps—use these to browse and Share links into StreamVault.', opt3));
+        b.append(row('YouTube PO Token (Optional)', 'Supply a GVS PO Token if required (e.g. web.gvs+XXX).', txt('po_token', 'e.g. web.gvs+XXX')));
         return;
       }
       const showBrowser = A.config.admin && A.config.local; const cs = sel('cookie_browser', opt([['none', 'Don’t use a browser'], ['chrome', 'Chrome'], ['edge', 'Edge'], ['firefox', 'Firefox'], ['brave', 'Brave'], ['opera', 'Opera'], ['vivaldi', 'Vivaldi']]), 'Use Logged-In Browser Account'); if (showBrowser) b.append(row('Use Logged-In Browser Account', 'Pulls your active Google/YouTube login directly from a desktop browser without exporting files.', cs));

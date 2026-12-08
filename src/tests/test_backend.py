@@ -253,7 +253,7 @@ def test_api_surface():
         assert "download_dir" in local.get("/api/config", headers={"X-Session-Id": t["token"]}).json()
 
 
-def test_sabr_403_fallback(monkeypatch):
+def test_authoritative_error_preservation(monkeypatch):
     seen_opts = []
 
     class FakeYDL:
@@ -268,18 +268,13 @@ def test_sabr_403_fallback(monkeypatch):
             return False
 
         def extract_info(self, url, download=False):
-            if len(seen_opts) == 1:
-                raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
-            return {"id": "woIl5jRchYo", "requested_downloads": [{"filepath": "/tmp/out.mp4"}]}
+            raise RuntimeError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
 
     class FakeModule:
         YoutubeDL = FakeYDL
 
     monkeypatch.setattr(engine, "_ydl", lambda: FakeModule)
-    res = engine.run_download("https://www.youtube.com/watch?v=woIl5jRchYo", {"logger": engine.YtLog()})
-    assert res["id"] == "woIl5jRchYo"
-    assert len(seen_opts) == 2
-    yt_ea = seen_opts[1]["extractor_args"]["youtube"]
-    assert "tv_embedded" not in yt_ea["player_client"]
-    assert "formats" not in yt_ea
-    assert yt_ea["player_client"] == ["default", "android", "web_embedded"]
+    with pytest.raises(engine.DownloadFailed) as exc_info:
+        engine.run_download("https://www.youtube.com/watch?v=woIl5jRchYo", {"logger": engine.YtLog()})
+    assert "403" in str(exc_info.value)
+    assert len(seen_opts) == 1

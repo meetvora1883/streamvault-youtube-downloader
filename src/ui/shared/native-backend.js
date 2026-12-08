@@ -7,9 +7,9 @@
   const N = S.native = { active: !!(plugin && (!cap.isNativePlatform || cap.isNativePlatform())) };
   if (!N.active) return;
   const E = (m, status = 400) => Object.assign(new Error(m), { status });
-  const DEFAULTS = { download_dir: 'auto', max_concurrent: 1, container: 'mp4', video_codec: 'any', audio_format: 'mp3', audio_bitrate: '320', output_template: '%(title)s [%(id)s].%(ext)s', playlist: false, subtitles: false, subtitle_langs: 'en', embed_metadata: true, embed_thumbnail: true, retries: 3, retry_delay: 5, timeout: 12, proxy: '', po_token: '', cookie_browser: 'none', language: 'en', theme: 'obsidian', auto_update_check: false, sidebar_collapsed: false };
+  const DEFAULTS = { download_dir: 'auto', max_concurrent: 1, auth_mode: 'standard', container: 'mp4', video_codec: 'any', audio_format: 'mp3', audio_bitrate: '320', output_template: '%(title)s [%(id)s].%(ext)s', playlist: false, subtitles: false, subtitle_langs: 'en', embed_metadata: true, embed_thumbnail: true, retries: 3, retry_delay: 5, timeout: 12, proxy: '', po_token: '', cookie_browser: 'none', language: 'en', theme: 'obsidian', auto_update_check: false, sidebar_collapsed: false };
   const LIM = { max_concurrent: [1, 8], retries: [0, 20], retry_delay: [0, 300], timeout: [5, 300] };
-  const ENUM = { container: ['mp4', 'mkv', 'webm'], video_codec: ['any', 'avc1', 'vp9', 'av01'], audio_format: ['mp3', 'm4a', 'original'], audio_bitrate: ['320', '256', '192', '128'], language: ['en', 'es', 'fr', 'de', 'pt', 'hi', 'ja'], cookie_browser: ['none'] };
+  const ENUM = { auth_mode: ['standard', 'authenticated'], container: ['mp4', 'mkv', 'webm'], video_codec: ['any', 'avc1', 'vp9', 'av01'], audio_format: ['mp3', 'm4a', 'original'], audio_bitrate: ['320', '256', '192', '128'], language: ['en', 'es', 'fr', 'de', 'pt', 'hi', 'ja'], cookie_browser: ['none'] };
   const ACTIVE = ['FETCHING INFO', 'DOWNLOADING', 'MERGING', 'EMBEDDING METADATA'], TERMINAL = ['COMPLETED', 'STOPPED', 'ERROR'];
   const ld = (k, d) => S.store.get('n.' + k, d), sv = (k, v) => S.store.set('n.' + k, v);
   let settings = { ...DEFAULTS, ...ld('settings', {}) }, tasks = ld('tasks', []), history = ld('history', []), themes = ld('themes', []);
@@ -147,47 +147,30 @@
     if (k === 'webm') return `bestvideo${h}${c}[ext=webm]+bestaudio[ext=webm]/bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
     return `bestvideo${h}${c}+bestaudio/bestvideo${h}+bestaudio/best${h}`;
   };
-  function netArgs(forInfo = false, fallback = false, cookieless = false, clientOverride = '') {
-    const tmo = forInfo ? 10 : Math.min(settings.timeout || 12, 12);
+  function netArgs(forInfo = false) {
+    const tmo = forInfo ? Math.min(settings.timeout || 12, 12) : Math.min(settings.timeout || 15, 30);
     const a = ['--socket-timeout', String(tmo), '-4'];
     if (forInfo) a.push('--retries', '1');
     if (settings.proxy) a.push('--proxy', settings.proxy);
     const poToken = (settings.po_token || '').trim();
     const poSuffix = poToken ? `;po_token=${poToken}` : '';
-    if (clientOverride) {
-      if (engine.cookies && !cookieless) a.push('--cookies', engine.cookiesPath);
-      a.push('--extractor-args', `youtube:player_client=${clientOverride};skip=translated_subs${poSuffix}`);
-    } else if (engine.cookies && !cookieless) {
-      a.push('--cookies', engine.cookiesPath, '--extractor-args', `youtube:player_client=tv_samsung,web_embedded,web,mweb;skip=translated_subs${poSuffix}`);
-    } else if (cookieless) {
-      a.push('--extractor-args', `youtube:player_client=default;skip=translated_subs${poSuffix}`);
-    } else if (fallback) {
-      a.push('--extractor-args', `youtube:player_client=tv_samsung,web_embedded,mweb,android;skip=translated_subs${poSuffix}`);
-    } else {
-      a.push('--extractor-args', `youtube:player_client=default;skip=translated_subs${poSuffix}`);
-    }
+    const isAuth = settings.auth_mode === 'authenticated' && engine.cookies;
+    if (isAuth) a.push('--cookies', engine.cookiesPath);
+    a.push('--extractor-args', `youtube:skip=translated_subs${poSuffix}`);
     return a;
   }
-  function buildArgs(t, dir, opts = {}) {
+  function buildArgs(t, dir) {
     const s = settings;
-    const hCap = t.height ? `[height<=${t.height}]` : '';
-    const hExact = t.height ? `[height=${t.height}]` : '';
-    const hMin = t.height ? `[height>=${Math.min(t.height, 720)}]` : '';
-    const fmtSel = (opts.fallback || opts.cookieless)
-      ? (t.mode === 'audio' ? 'bestaudio/best' : (t.height ? `bestvideo${hExact}+bestaudio/bestvideo${hMin}${hCap}+bestaudio/best${hExact}` : 'bestvideo+bestaudio/best'))
-      : selector(t);
-    const a = [...netArgs(false, !!opts.fallback, !!opts.cookieless), '-f', fmtSel, '-o', `${dir}/${s.output_template}`, '--progress', '--newline', '--no-mtime'];
-    if (opts.fallback) a.push('--concurrent-fragments', '4');
-    a.push('--buffer-size', '16K', '--continue', '--retries', '1', '--fragment-retries', '2', '--print', 'after_move:filepath', '--no-simulate');
+    const a = [...netArgs(false), '-f', selector(t), '-o', `${dir}/${s.output_template}`, '--progress', '--newline', '--no-mtime'];
+    a.push('--buffer-size', '16K', '--continue', '--retries', String(s.retries), '--fragment-retries', String(s.retries), '--print', 'after_move:filepath', '--no-simulate');
     if (!(t.playlist && s.playlist)) a.push('--no-playlist');
     const container = t.container || s.container;
     const audioFmt = t.audio_format || s.audio_format;
     if (t.mode === 'audio') { a.push('-x', '--audio-format', audioFmt === 'original' ? 'best' : audioFmt, '--audio-quality', audioFmt === 'original' ? '0' : `${t.bitrate || s.audio_bitrate}K`); }
     else { a.push('--merge-output-format', container, '--postprocessor-args', 'Merger+ffmpeg:-c copy'); }
     if (s.subtitles) { a.push('--write-subs', '--write-auto-subs', '--sub-langs', s.subtitle_langs || 'en'); if (t.mode === 'video' && ['mp4', 'mkv'].includes(container)) a.push('--embed-subs'); }
-    // On Android, youtubedl-android does not bundle mutagen/AtomicParsley, which MP4/M4A thumbnail embedding requires.
     const thumbSupportedOnAndroid = (t.mode === 'video' && container === 'mkv') || (t.mode === 'audio' && audioFmt === 'mp3');
-    if (s.embed_thumbnail && !opts.skipThumbnail && thumbSupportedOnAndroid) a.push('--embed-thumbnail', '--convert-thumbnails', 'jpg');
+    if (s.embed_thumbnail && thumbSupportedOnAndroid) a.push('--embed-thumbnail', '--convert-thumbnails', 'jpg');
     if (s.embed_metadata) a.push('--embed-metadata'); return a;
   }
   const UNIT = { B: 1, KIB: 1024, MIB: 1048576, GIB: 1073741824, KB: 1e3, MB: 1e6, GB: 1e9 };
@@ -215,10 +198,7 @@
         await plugin.enqueueNativeDownload({
           id: t.id,
           url: t.url,
-          primaryArgs: buildArgs(t, engine.downloadDir, { skipThumbnail: false, fallback: false }),
-          fallbackArgs: buildArgs(t, engine.downloadDir, { skipThumbnail: false, fallback: true }),
-          cookielessArgs: engine.cookies ? buildArgs(t, engine.downloadDir, { skipThumbnail: false, fallback: true, cookieless: true }) : [],
-          noThumbArgs: buildArgs(t, engine.downloadDir, { skipThumbnail: true, fallback: true }),
+          args: buildArgs(t, engine.downloadDir),
           title: t.title || 'StreamVault Media',
           channel: t.channel || '',
           thumbnail: t.thumbnail || '',
@@ -252,7 +232,7 @@
       eta: snap.eta != null ? snap.eta : null,
       eta_h: snap.eta != null ? eta(snap.eta) : null,
       filepath: snap.filepath || t.filepath,
-      error: snap.error ? snap.error : null,
+      error: snap.error ? (snap.status === 'ERROR' ? friendly(snap.error, t) : snap.error) : null,
       detail: snap.detail || null,
     };
     if (snap.stage) patch.stage = snap.stage;
@@ -312,109 +292,56 @@
   };
   async function config() {
     let free = null; try { free = (await plugin.storageInfo()).free; } catch { }
-    return { version: '3.11.0', ffmpeg: true, js_runtime: engine.jsRuntime, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, cookies: engine.cookies, account_email: engine.accountEmail || '', download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
+    return { version: '3.12.0', ffmpeg: true, js_runtime: engine.jsRuntime, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, auth_mode: settings.auth_mode || 'standard', cookies: engine.cookies, account_email: engine.accountEmail || '', last_verified: engine.lastVerified || 0, download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
   }
+  const inFlightInfo = new Map();
+  const normCacheUrl = (u) => {
+    const m = /(?:v=|youtu\.be\/|shorts\/|live\/)([A-Za-z0-9_-]{11})/.exec(u);
+    return (m && !/list=/.test(u)) ? `yt:${m[1]}` : u;
+  };
   async function info(url) {
     url = validateUrl(url);
     const t0 = Date.now();
-    const ck = `${url}|${engine.cookies ? '1' : '0'}|${settings.po_token || ''}`;
-    const clientsAttempted = [];
-    emitFetchLog('TIMING', 'FETCH_START', `${url} (cookies=${!!engine.cookies}, jsRuntime=${engine.jsRuntime}, client=${engine.cookies ? 'tv_samsung,web_embedded,web,mweb' : 'default'})`, t0);
+    const isAuth = settings.auth_mode === 'authenticated' && engine.cookies;
+    const modeTag = isAuth ? `auth:${engine.accountEmail || 'session'}` : 'standard';
+    const ck = `${normCacheUrl(url)}|${modeTag}|${settings.po_token || ''}`;
+    emitFetchLog('TIMING', 'FETCH_START', `${url} (mode=${isAuth ? 'Authenticated' : 'Standard Cookieless'}, jsRuntime=${engine.jsRuntime})`, t0);
     const hit = infoCache.get(ck);
     if (hit && Date.now() - hit.t < INFO_TTL) {
       emitFetchLog('TIMING', 'FETCH_CACHE_HIT', `Returned cached formats in ${Date.now() - t0}ms`, t0);
       return hit.data;
     }
-    const parseJson = (res) => { const s = String(res.json || ''); return JSON.parse(s.slice(s.indexOf('{'))); };
-    let r; let j = null;
-    try {
-      clientsAttempted.push(engine.cookies ? 'tv_samsung,web_embedded,web,mweb' : 'default');
-      r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, false)] });
-      j = parseJson(r);
-      const isYt = /youtube\.com|youtu\.be/i.test(url);
-      if (isYt && j._type !== 'playlist') {
-        const probeFmts = matrix(j);
-        const topH = probeFmts[0] ? probeFmts[0].height : 0;
-        if (!engine.cookies && (probeFmts.length === 0 || topH <= 360)) {
-          emitFetchLog('FALLBACK', 'FETCH_4K_PROBE', `Default returned ${probeFmts.length} video formats (max=${topH}p) — probing tv_samsung,web_embedded,mweb`, t0);
-          try {
-            clientsAttempted.push('tv_samsung,web_embedded,mweb');
-            const r2 = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true, false, 'tv_samsung,web_embedded,mweb')] });
-            const j2 = parseJson(r2);
-            const fm2 = matrix(j2);
-            const topH2 = fm2[0] ? fm2[0].height : 0;
-            if (topH2 > topH || fm2.length > probeFmts.length) {
-              j = j2;
-              engine.workingClient = 'tv_samsung,web_embedded,mweb';
-              sv('working_client', engine.workingClient);
-            }
-          } catch {}
-        }
-      }
-    } catch (e) {
-      const raw = String(e && e.message || e || '');
-      if (/(new_player_ytcfg|unboundlocalerror)/i.test(raw)) {
-        emitFetchLog('FALLBACK', 'FETCH_FALLBACK', `Primary parser error (${Date.now() - t0}ms): ${extractYtdlpError(raw)}`, t0);
-        S.toast && S.toast.show({ type: 'info', title: 'Updating engine', msg: 'Updating yt-dlp to fix YouTube extraction…' });
-        try {
-          const upd = await (plugin.updateEngine ? plugin.updateEngine() : plugin.updateYtdlp());
-          if (upd && upd.version) engine.ytdlp = upd.version;
-          clientsAttempted.push('default(post-update)');
-          r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, false)] });
-          j = parseJson(r);
-        } catch {
-          try {
-            clientsAttempted.push('tv_samsung,web_embedded,mweb,android');
-            r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] });
-            j = parseJson(r);
-          } catch (e2) {
-            const msg2 = friendly(e2 && e2.message || e2);
-            emitFetchLog('ERROR', 'FETCH_ERROR', `${msg2} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
-            throw E(msg2, 502);
-          }
-        }
-      } else if (/(innertube_context|confirm you|403|forbidden|sabr|po_token|missing a url|only images|sign in|bot|requested format)/i.test(raw)) {
-        emitFetchLog('FALLBACK', 'FETCH_FALLBACK', `Retrying fallback client after ${Date.now() - t0}ms: ${extractYtdlpError(raw)}`, t0);
-        try {
-          clientsAttempted.push('tv_samsung,web_embedded,mweb,android');
-          r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true)] });
-          j = parseJson(r);
-        } catch (e2) {
-          const raw2 = String(e2 && e2.message || e2 || '');
-          if (engine.cookies && /(innertube_context|confirm you|bot|sign in)/i.test(raw2)) {
-            emitFetchLog('FALLBACK', 'COOKIE_BYPASS_FALLBACK', `Cookie auth hit INNERTUBE_CONTEXT/bot check — retrying cookieless (${Date.now() - t0}ms)`, t0);
-            try {
-              clientsAttempted.push('default(cookieless)');
-              r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true, true, true)] });
-              j = parseJson(r);
-            } catch (e3) {
-              const msg3 = friendly(e3 && e3.message || e3);
-              emitFetchLog('ERROR', 'FETCH_ERROR', `${msg3} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
-              throw E(msg3, 502);
-            }
-          } else {
-            const msg2 = friendly(raw2);
-            emitFetchLog('ERROR', 'FETCH_ERROR', `${msg2} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
-            throw E(msg2, 502);
-          }
-        }
-      } else {
+    if (inFlightInfo.has(ck)) {
+      emitFetchLog('TIMING', 'FETCH_DEDUPE', 'Sharing in-flight extraction promise', t0);
+      return inFlightInfo.get(ck);
+    }
+    const work = (async () => {
+      let r;
+      try {
+        emitFetchLog('TIMING', 'PROCESS_START', `Starting single authoritative yt-dlp extraction (${isAuth ? 'Authenticated' : 'Standard'})`, t0);
+        r = await plugin.getInfo({ url, args: ['--flat-playlist', '--no-warnings', '--no-playlist', ...netArgs(true)] });
+      } catch (e) {
+        const raw = String(e && e.message || e || '');
         const msg = friendly(raw);
         emitFetchLog('ERROR', 'FETCH_ERROR', `${msg} (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0);
         throw E(msg, 502);
       }
-    }
-    if (!j) { emitFetchLog('ERROR', 'FETCH_ERROR', `Invalid JSON response (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0); throw E('Couldn’t read this link.', 502); }
-    if (j._version && j._version.version) engine.ytdlp = j._version.version;
-    const pl = j._type === 'playlist', first = pl ? ((j.entries || [])[0] || {}) : j, dur = j.duration || first.duration;
-    const vFmts = pl ? [] : matrix(j), aFmts = audioMatrix(dur);
-    const highestH = vFmts[0] ? vFmts[0].height : 0;
-    const codecs = [...new Set(vFmts.flatMap((v) => Object.keys(v.codecs || {})))].join(',');
-    const out = { url, id: j.id, title: j.title, channel: j.uploader || j.channel || first.uploader || first.channel, duration: dur, thumbnail: j.thumbnail || first.thumbnail || (first.thumbnails && first.thumbnails.length ? first.thumbnails[first.thumbnails.length - 1].url : null), is_playlist: pl, playlist_count: pl ? (j.entries || []).length : null, video_formats: vFmts, audio_formats: aFmts };
-    if (infoCache.size > 32) infoCache.clear();
-    infoCache.set(ck, { t: Date.now(), data: out });
-    emitFetchLog('TIMING', 'FETCH_COMPLETE', `Done in ${((Date.now() - t0) / 1000).toFixed(2)}s (${vFmts.length} video, ${aFmts.length} audio, max=${highestH}p, codecs=[${codecs}], clients=${clientsAttempted.join('->')}, jsRuntime=${engine.jsRuntime})`, t0);
-    return out;
+      let j;
+      try { const s = String(r.json || ''); j = JSON.parse(s.slice(s.indexOf('{'))); }
+      catch { emitFetchLog('ERROR', 'FETCH_ERROR', `Invalid JSON response (${((Date.now() - t0) / 1000).toFixed(2)}s)`, t0); throw E('Couldn’t read this link.', 502); }
+      if (j._version && j._version.version) engine.ytdlp = j._version.version;
+      const pl = j._type === 'playlist', first = pl ? ((j.entries || [])[0] || {}) : j, dur = j.duration || first.duration;
+      const vFmts = pl ? [] : matrix(j), aFmts = audioMatrix(dur);
+      const highestH = vFmts[0] ? vFmts[0].height : 0;
+      const codecs = [...new Set(vFmts.flatMap((v) => Object.keys(v.codecs || {})))].join(',');
+      const out = { url, id: j.id, title: j.title, channel: j.uploader || j.channel || first.uploader || first.channel, duration: dur, thumbnail: j.thumbnail || first.thumbnail || (first.thumbnails && first.thumbnails.length ? first.thumbnails[first.thumbnails.length - 1].url : null), is_playlist: pl, playlist_count: pl ? (j.entries || []).length : null, video_formats: vFmts, audio_formats: aFmts };
+      if (infoCache.size > 32) infoCache.clear();
+      infoCache.set(ck, { t: Date.now(), data: out });
+      emitFetchLog('TIMING', 'FETCH_COMPLETE', `Done in ${((Date.now() - t0) / 1000).toFixed(2)}s (${vFmts.length} video, ${aFmts.length} audio, max=${highestH}p, codecs=[${codecs}], jsRuntime=${engine.jsRuntime})`, t0);
+      return out;
+    })();
+    inFlightInfo.set(ck, work);
+    try { return await work; } finally { inFlightInfo.delete(ck); }
   }
   function download(b) {
     const url = validateUrl(b.url); const key = [url, b.mode, b.height, b.codec, b.format_id, b.container, b.audio_format, b.bitrate].join('|');
@@ -478,7 +405,7 @@
         if (wc && wc.client) { engine.workingClient = wc.client; sv('working_client', wc.client); }
       }
     } catch { }
-    engine = { ...engine, downloadDir: r.downloadDir, downloadSubdir: subdirInfo.subdir || 'StreamVault', downloadSubdirDisplay: subdirInfo.display || 'Downloads/StreamVault', cookies: !!r.cookies, accountEmail: r.accountEmail || '', cookiesPath: r.cookiesPath, ytdlp: r.ytdlpVersion || engine.ytdlp, jsRuntime: !!r.jsRuntime };
+    engine = { ...engine, downloadDir: r.downloadDir, downloadSubdir: subdirInfo.subdir || 'StreamVault', downloadSubdirDisplay: subdirInfo.display || 'Downloads/StreamVault', cookies: !!r.cookies, accountEmail: r.accountEmail || '', lastVerified: r.lastVerified || 0, cookiesPath: r.cookiesPath, ytdlp: r.ytdlpVersion || engine.ytdlp, jsRuntime: !!r.jsRuntime };
     try {
       if (plugin.getNativeTasks) {
         const res = await plugin.getNativeTasks();

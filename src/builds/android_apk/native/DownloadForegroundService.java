@@ -348,16 +348,16 @@ public class DownloadForegroundService extends Service {
         acquireWakeLock(appCtx);
 
         final long t0 = SystemClock.elapsedRealtime();
-        logDevEvent(appCtx, id, t0, "timing", "TASK_QUEUED",
-                payload.optString("quality", "") + " | " + payload.optString("url", ""));
+        BG_RUNNER.execute(() -> runNativeTask(appCtx, payload, t0));
 
         TaskSnapshot initSnap = TaskSnapshot.fromJson(payload);
         initSnap.status = "DOWNLOADING";
+        initSnap.stage = "Starting engine…";
         initSnap.error = "";
         updateTask(appCtx, initSnap.toJson());
         StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(initSnap.toJson());
-
-        BG_RUNNER.execute(() -> runNativeTask(appCtx, payload, t0));
+        logDevEvent(appCtx, id, t0, "timing", "TASK_QUEUED",
+                payload.optString("quality", "") + " | " + payload.optString("url", ""));
     }
 
     private static List<String> jsonArrayToList(JSONArray arr) {
@@ -385,13 +385,13 @@ public class DownloadForegroundService extends Service {
     private static void runNativeTask(Context ctx, JSONObject payload, long t0) {
         String id = payload.optString("id", "");
         String url = payload.optString("url", "");
-        List<String> primaryArgs = jsonArrayToList(payload.optJSONArray("primaryArgs"));
-        List<String> fallbackArgs = jsonArrayToList(payload.optJSONArray("fallbackArgs"));
-        List<String> cookielessArgs = jsonArrayToList(payload.optJSONArray("cookielessArgs"));
-        List<String> noThumbArgs = jsonArrayToList(payload.optJSONArray("noThumbArgs"));
+        JSONArray rawArgs = payload.optJSONArray("args");
+        if (rawArgs == null) rawArgs = payload.optJSONArray("primaryArgs");
+        List<String> argsToRun = jsonArrayToList(rawArgs);
 
         TaskSnapshot snap = TaskSnapshot.fromJson(payload);
         snap.status = "DOWNLOADING";
+        snap.stage = payload.optBoolean("isAudio", false) ? "Downloading Audio" : "Downloading Media";
         snap.error = "";
 
         final Pattern pctPat = Pattern.compile("(\\d+(?:\\.\\d+)?)%");
@@ -404,25 +404,15 @@ public class DownloadForegroundService extends Service {
         final long[] curTotal = {0L};
         final long expectedBytes = payload.optLong("expected_bytes", 0L);
 
-        boolean usedFallback = false;
-        boolean usedCookieless = false;
-        boolean skipThumb = false;
-        boolean autoUpdated = false;
         YoutubeDLResponse res = null;
         Exception lastErr = null;
 
-        for (int attempt = 0; attempt < 3; attempt++) {
-            if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) break;
-            List<String> argsToRun = usedCookieless && !cookielessArgs.isEmpty()
-                    ? cookielessArgs
-                    : (usedFallback ? fallbackArgs : (skipThumb && !noThumbArgs.isEmpty() ? noThumbArgs : primaryArgs));
-            logDevEvent(ctx, id, t0, usedFallback ? "fallback" : "timing", "ENGINE_START",
-                    (usedFallback ? "Fallback client" : "Primary client") + " (attempt " + (attempt + 1) + ")");
-            final boolean isFbRun = usedFallback;
-            final long stallLimitMs = isFbRun ? 20000L : 25000L;
+        if (!PAUSED_IDS.contains(id) && !CANCELLED_IDS.contains(id)) {
+            logDevEvent(ctx, id, t0, "timing", "YTDLP_EXEC_START", "Authoritative single-pass execution");
             final boolean[] stalled = {false};
             final boolean[] execDone = {false};
             final boolean[] isMuxing = {false};
+            final boolean[] firstByteLogged = {false};
             final long[] lastBytesTime = {SystemClock.elapsedRealtime()};
             final long[] lastBytesVal = {0L};
             Thread watchdog = new Thread(() -> {
@@ -433,9 +423,9 @@ public class DownloadForegroundService extends Service {
                         continue;
                     }
                     long idleMs = SystemClock.elapsedRealtime() - lastBytesTime[0];
-                    if (!execDone[0] && idleMs > stallLimitMs) {
+                    if (!execDone[0] && idleMs > 25000L) {
                         stalled[0] = true;
-                        logDevEvent(ctx, id, t0, "fallback", "STALL_WATCHDOG",
+                        logDevEvent(ctx, id, t0, "error", "STALL_WATCHDOG",
                                 String.format(Locale.US, "No progress for %.1fs (%d%%, %s, stage=%s) — cancelling stalled process",
                                         idleMs / 1000.0, snap.percent, fmtBytes(snap.downloaded), snap.stage != null ? snap.stage : ""));
                         StudioEngine.cancelProcess(id);
@@ -445,13 +435,6 @@ public class DownloadForegroundService extends Service {
             }, "sv-stall-" + id);
             watchdog.start();
             try {
-                // Explicitly clear any prior fallback status/error before running
-                snap.status = "DOWNLOADING";
-                snap.stage = usedFallback ? "Switching to fallback client…" : (payload.optBoolean("isAudio", false) ? "Downloading Audio" : "Downloading Media");
-                snap.error = "";
-                StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
-
-                final boolean isFbAttempt = usedFallback;
                 YoutubeDLRequest req = new YoutubeDLRequest(url);
                 StudioEngine.addArgsList(req, argsToRun);
                 res = YoutubeDL.getInstance().execute(req, id, (progress, eta, line) -> {
@@ -499,8 +482,13 @@ public class DownloadForegroundService extends Service {
                             ? (Integer.parseInt(etam.group(1) != null ? etam.group(1) : "0") * 3600
                             + Integer.parseInt(etam.group(2)) * 60 + Integer.parseInt(etam.group(3))) : -1);
 
+                    if (!firstByteLogged[0] && done > 0) {
+                        firstByteLogged[0] = true;
+                        logDevEvent(ctx, id, t0, "timing", "FIRST_BYTE", fmtBytes(done) + " received");
+                    }
+
                     snap.status = "DOWNLOADING";
-                    snap.stage = isFbAttempt ? "Downloading (Fallback Client)" : (payload.optBoolean("isAudio", false) ? "Downloading Audio" : "Downloading Media");
+                    snap.stage = payload.optBoolean("isAudio", false) ? "Downloading Audio" : "Downloading Media";
                     snap.error = "";
                     snap.percent = pct;
                     if (done > lastBytesVal[0] || (rawPct >= 0 && (done > 0 || spd > 0))) {
@@ -522,44 +510,14 @@ public class DownloadForegroundService extends Service {
                 });
                 execDone[0] = true;
                 lastErr = null;
-                break;
             } catch (Exception e) {
                 execDone[0] = true;
-                if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) break;
-                lastErr = e;
-                String msg = e.getMessage() != null ? e.getMessage() : "";
-                if (stalled[0]) msg = "Stalled >12s: " + msg;
-                logDevEvent(ctx, id, t0, "error", "ATTEMPT_ERROR", msg);
-                if (!skipThumb && msg.toLowerCase(Locale.US).matches(".*(embedthumbnail|atomicparsley|mutagen).*")) {
-                    skipThumb = true;
-                    continue;
+                if (!PAUSED_IDS.contains(id) && !CANCELLED_IDS.contains(id)) {
+                    lastErr = e;
+                    String msg = e.getMessage() != null ? e.getMessage() : "Download failed";
+                    if (stalled[0]) msg = "Network stall (>25s with no progress): " + msg;
+                    logDevEvent(ctx, id, t0, "error", "TASK_ERROR", msg);
                 }
-                if (!usedCookieless && !cookielessArgs.isEmpty() && msg.toLowerCase(Locale.US).matches(".*(innertube_context|confirm you|bot|sign in).*")) {
-                    usedCookieless = true;
-                    usedFallback = true;
-                    snap.stage = "Switching to cookieless fallback…";
-                    snap.error = "";
-                    logDevEvent(ctx, id, t0, "fallback", "COOKIE_BYPASS_FALLBACK", "Cookie auth hit INNERTUBE_CONTEXT/bot check — retrying cookieless");
-                    continue;
-                }
-                if (!usedFallback && !fallbackArgs.isEmpty() && (stalled[0] || msg.toLowerCase(Locale.US).matches(".*(innertube_context|403|forbidden|sabr|po_token|missing a url|only images|requested format|sign in|bot|new_player_ytcfg|unboundlocalerror).*"))) {
-                    usedFallback = true;
-                    snap.stage = "Switching to fallback client…";
-                    snap.error = "";
-                    logDevEvent(ctx, id, t0, "fallback", "FALLBACK_SWITCH", "Switching to fallback client after primary failure: " + msg);
-                    continue;
-                }
-                if (usedFallback && !autoUpdated && msg.toLowerCase(Locale.US).matches(".*(403|forbidden|sabr|new_player_ytcfg|unboundlocalerror).*")) {
-                    autoUpdated = true;
-                    snap.stage = "Updating yt-dlp engine…";
-                    snap.error = "";
-                    StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
-                    logDevEvent(ctx, id, t0, "fallback", "AUTO_ENGINE_UPDATE", "Updating yt-dlp nightly after 403/SABR");
-                    if (StudioEngine.performAutoEngineUpdate(ctx)) {
-                        continue;
-                    }
-                }
-                try { Thread.sleep(1500L); } catch (InterruptedException ignored) {}
             }
         }
 

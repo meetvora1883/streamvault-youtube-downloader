@@ -161,6 +161,124 @@ public class StudioEngine extends Plugin {
         }
     }
 
+    private static File encryptedSessionFile(android.content.Context ctx) {
+        return new File(ctx.getFilesDir(), "yt_session.enc");
+    }
+
+    private static javax.crypto.SecretKey getOrCreateKeystoreKey() throws Exception {
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        String alias = "streamvault_yt_session_key";
+        if (ks.containsAlias(alias)) {
+            return ((java.security.KeyStore.SecretKeyEntry) ks.getEntry(alias, null)).getSecretKey();
+        }
+        javax.crypto.KeyGenerator kg = javax.crypto.KeyGenerator.getInstance(
+                android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        kg.init(new android.security.keystore.KeyGenParameterSpec.Builder(
+                alias,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT
+                        | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build());
+        return kg.generateKey();
+    }
+
+    public static void saveEncryptedCookies(android.content.Context ctx, String netscapeText) throws Exception {
+        if (ctx == null || netscapeText == null || netscapeText.isEmpty()) throw new Exception("Empty cookie data");
+        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, getOrCreateKeystoreKey());
+        byte[] iv = cipher.getIV();
+        byte[] enc = cipher.doFinal(netscapeText.getBytes(StandardCharsets.UTF_8));
+        try (FileOutputStream fos = new FileOutputStream(encryptedSessionFile(ctx))) {
+            fos.write(iv.length);
+            fos.write(iv);
+            fos.write(enc);
+        }
+        // Also materialize runtime cookies.txt in private app filesDir for yt-dlp --cookies
+        try (FileOutputStream fos = new FileOutputStream(new File(ctx.getFilesDir(), "cookies.txt"))) {
+            fos.write(netscapeText.getBytes(StandardCharsets.UTF_8));
+        }
+        ctx.getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                .edit().putLong("last_verified_ts", System.currentTimeMillis()).apply();
+    }
+
+    public static String decryptStoredCookies(android.content.Context ctx) {
+        try {
+            File f = encryptedSessionFile(ctx);
+            if (!f.isFile()) return null;
+            byte[] all;
+            try (FileInputStream fis = new FileInputStream(f)) {
+                all = new byte[(int) f.length()];
+                int off = 0;
+                while (off < all.length) {
+                    int n = fis.read(all, off, all.length - off);
+                    if (n < 0) break;
+                    off += n;
+                }
+            }
+            if (all.length < 14) return null;
+            int ivLen = all[0] & 0xFF;
+            if (all.length <= 1 + ivLen) return null;
+            byte[] iv = java.util.Arrays.copyOfRange(all, 1, 1 + ivLen);
+            byte[] enc = java.util.Arrays.copyOfRange(all, 1 + ivLen, all.length);
+            javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, getOrCreateKeystoreKey(),
+                    new javax.crypto.spec.GCMParameterSpec(128, iv));
+            return new String(cipher.doFinal(enc), StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public static org.json.JSONObject validateNetscapeCookies(String text) {
+        org.json.JSONObject res = new org.json.JSONObject();
+        try {
+            if (text == null || text.trim().isEmpty()) {
+                res.put("valid", false);
+                res.put("reason", "Cookie text is empty.");
+                return res;
+            }
+            String[] lines = text.split("\\r?\\n");
+            long nowSec = System.currentTimeMillis() / 1000L;
+            int total = 0, expired = 0, duplicates = 0, malformed = 0;
+            boolean hasSid = false, hasAuth = false;
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (String raw : lines) {
+                String l = raw.trim();
+                if (l.isEmpty() || l.startsWith("#")) continue;
+                String[] cols = l.split("\t", -1);
+                if (cols.length < 7) { malformed++; continue; }
+                String domain = cols[0].trim();
+                String expStr = cols[4].trim();
+                String name = cols[5].trim();
+                if (domain.isEmpty() || name.isEmpty()) { malformed++; continue; }
+                String key = domain + "|" + cols[2] + "|" + name;
+                if (!seen.add(key)) duplicates++;
+                long exp = 0;
+                try { exp = Long.parseLong(expStr); } catch (Exception ignored) {}
+                if (exp > 0 && exp < nowSec) expired++;
+                if ("SID".equals(name) || "__Secure-1PSID".equals(name) || "__Secure-3PSID".equals(name)) hasSid = true;
+                if ("SAPISID".equals(name) || "__Secure-1PAPISID".equals(name) || "__Secure-3PAPISID".equals(name)) hasAuth = true;
+                total++;
+            }
+            boolean valid = total > 0 && malformed == 0 && (hasSid || hasAuth) && (expired < total);
+            res.put("valid", valid);
+            res.put("total", total);
+            res.put("expired", expired);
+            res.put("duplicates", duplicates);
+            res.put("malformed", malformed);
+            res.put("authenticated", hasSid && hasAuth);
+            res.put("reason", !valid
+                    ? (malformed > 0 ? "Malformed Netscape cookie lines (" + malformed + ")."
+                    : expired >= total && total > 0 ? "All cookies in session are expired."
+                    : "Missing required YouTube session cookies (SID / SAPISID).")
+                    : "Validated YouTube session.");
+        } catch (Exception ignored) {}
+        return res;
+    }
+
     @PluginMethod
     public void init(final PluginCall call) {
         pool.execute(() -> {
@@ -171,26 +289,19 @@ public class StudioEngine extends Plugin {
                     YoutubeDL.getInstance().init(app);
                     FFmpeg.getInstance().init(app);
                     try { Aria2c.getInstance().init(app); } catch (Throwable ignored) {}
-
-                    android.content.SharedPreferences prefs = getContext()
-                            .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE);
-                    long lastUpdate = prefs.getLong("last_ytdlp_update", 0L);
-                    long now = System.currentTimeMillis();
-                    if (lastUpdate == 0L || (now - lastUpdate) > 12L * 60L * 60L * 1000L) {
-                        try {
-                            performEngineUpdate(app);
-                            prefs.edit().putLong("last_ytdlp_update", now).apply();
-                        } catch (Throwable ignored) {
-                            // Will retry explicitly with surfaced error if extraction hits outdated yt-dlp
-                        }
-                    }
                     ready = true;
                 }
-                String acctEmail = getContext()
-                        .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
-                        .getString("selected_google_email", "");
-                if (acctEmail != null && !acctEmail.isEmpty()) {
-                    syncYouTubeSessionBackground(getContext());
+                android.content.SharedPreferences prefs = getContext()
+                        .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE);
+                String acctEmail = prefs.getString("selected_google_email", "");
+                long lastVerified = prefs.getLong("last_verified_ts", 0L);
+                if (!cookieFile().exists() && encryptedSessionFile(getContext()).isFile()) {
+                    String dec = decryptStoredCookies(getContext());
+                    if (dec != null && !dec.isEmpty()) {
+                        try (FileOutputStream fos = new FileOutputStream(cookieFile())) {
+                            fos.write(dec.getBytes(StandardCharsets.UTF_8));
+                        }
+                    }
                 }
                 boolean hasQjs = false;
                 try {
@@ -199,9 +310,11 @@ public class StudioEngine extends Plugin {
                 } catch (Throwable ignored) {}
                 JSObject r = new JSObject();
                 r.put("downloadDir", downloadDir().getAbsolutePath());
-                r.put("cookies", cookieFile().exists());
+                r.put("cookies", cookieFile().exists() && cookieFile().length() > 30);
                 r.put("cookiesPath", cookieFile().getAbsolutePath());
                 r.put("accountEmail", acctEmail != null ? acctEmail : "");
+                r.put("lastVerified", lastVerified);
+                r.put("encrypted", encryptedSessionFile(getContext()).isFile());
                 r.put("ytdlpVersion", currentVersion(app));
                 r.put("jsRuntime", hasQjs);
                 call.resolve(r);
@@ -364,10 +477,18 @@ public class StudioEngine extends Plugin {
 
     @PluginMethod
     public void saveCookies(PluginCall call) {
-        try (FileOutputStream os = new FileOutputStream(cookieFile())) {
-            os.write(call.getString("text", "").getBytes(StandardCharsets.UTF_8));
+        try {
+            String text = call.getString("text", "");
+            org.json.JSONObject val = validateNetscapeCookies(text);
+            if (!val.optBoolean("valid", false)) {
+                call.reject(val.optString("reason", "Invalid Netscape cookies"));
+                return;
+            }
+            saveEncryptedCookies(getContext(), text);
             JSObject o = new JSObject();
             o.put("path", cookieFile().getAbsolutePath());
+            o.put("total", val.optInt("total", 0));
+            o.put("encrypted", true);
             call.resolve(o);
         } catch (Exception e) {
             call.reject(message(e));
@@ -377,8 +498,9 @@ public class StudioEngine extends Plugin {
     @PluginMethod
     public void deleteCookies(PluginCall call) {
         cookieFile().delete();
+        encryptedSessionFile(getContext()).delete();
         getContext().getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
-                .edit().remove("selected_google_email").apply();
+                .edit().remove("selected_google_email").remove("last_verified_ts").apply();
         try {
             android.webkit.CookieManager.getInstance().removeAllCookies(null);
             android.webkit.CookieManager.getInstance().flush();
