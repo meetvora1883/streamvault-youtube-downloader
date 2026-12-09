@@ -5,6 +5,14 @@ contextBridge.exposeInMainWorld('studioNative', {
   pickFolder: () => ipcRenderer.invoke('dialog:folder'),
   saveThemeFile: (p) => ipcRenderer.invoke('dialog:saveTheme', p),
   openThemeFile: () => ipcRenderer.invoke('dialog:openTheme'),
+  verifyEd25519: (p) => ipcRenderer.invoke('update:verifyEd25519', p),
+  getUpdateInfo: () => ipcRenderer.invoke('update:info'),
+  downloadAndInstallUpdate: (p) => ipcRenderer.invoke('update:downloadAndInstall', p),
+  onUpdateProgress: (cb) => {
+    const handler = (_, data) => cb(data);
+    ipcRenderer.on('update:progress', handler);
+    return () => ipcRenderer.removeListener('update:progress', handler);
+  },
   showItem: (p) => ipcRenderer.invoke('shell:show', p),
   openPath: (p) => ipcRenderer.invoke('shell:open', p),
   notifyTask: (t) => ipcRenderer.invoke('notify:task', t),

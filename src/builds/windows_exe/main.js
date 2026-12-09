@@ -199,6 +199,135 @@ ipcMain.handle('dialog:openTheme', async () => {
   }
   return { canceled: false, filename: path.basename(fp), text: fs.readFileSync(fp, 'utf8') };
 });
+ipcMain.handle('update:info', () => ({
+  version: app.getVersion(),
+  distribution: process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'nsis',
+  exePath: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
+}));
+ipcMain.handle('update:verifyEd25519', (e, { payload, signatureB64, publicKeyB64 } = {}) => {
+  try {
+    const crypto = require('crypto');
+    const rawPub = Buffer.from(String(publicKeyB64 || ''), 'base64');
+    const spkiPrefix = Buffer.from('302a300506032b6570032100', 'hex');
+    const keyObj = crypto.createPublicKey({ key: Buffer.concat([spkiPrefix, rawPub]), format: 'der', type: 'spki' });
+    const sigBuf = Buffer.from(String(signatureB64 || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    return crypto.verify(null, Buffer.from(String(payload || ''), 'utf8'), keyObj, sigBuf);
+  } catch {
+    return false;
+  }
+});
+ipcMain.handle('update:downloadAndInstall', async (e, { url, filename, expectedSha256, expectedSize } = {}) => {
+  const crypto = require('crypto');
+  const os = require('os');
+  const https = require('https');
+  const isTrusted = (raw) => {
+    try {
+      const u = new URL(String(raw || ''));
+      if (u.protocol !== 'https:') return false;
+      const h = u.hostname.toLowerCase();
+      return h === 'github.com' || h === 'api.github.com' || h.endsWith('.githubusercontent.com');
+    } catch { return false; }
+  };
+  if (!isTrusted(url)) throw new Error('Untrusted update download URL');
+  const expected = String(expectedSha256 || '').toLowerCase().trim();
+  if (expected.length !== 64) throw new Error('Missing valid SHA-256 checksum');
+
+  const safeName = String(filename || 'StreamVault-Setup.exe').replace(/[^A-Za-z0-9._-]+/g, '-');
+  const stageDir = path.join(os.tmpdir(), 'streamvault-update');
+  fs.mkdirSync(stageDir, { recursive: true });
+  const partPath = path.join(stageDir, safeName + '.part');
+  const finalPath = path.join(stageDir, safeName);
+  if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+  if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath);
+
+  const downloadUrl = (targetUrl, redirects = 0) => new Promise((resolve, reject) => {
+    if (redirects > 5) return reject(new Error('Too many redirects'));
+    if (!isTrusted(targetUrl)) return reject(new Error('Redirected to untrusted host'));
+    https.get(targetUrl, { headers: { 'User-Agent': 'StreamVault-Updater' } }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        return resolve(downloadUrl(res.headers.location, redirects + 1));
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error(`HTTP ${res.statusCode}`));
+      }
+      const total = Number(res.headers['content-length'] || expectedSize || 0);
+      const hash = crypto.createHash('sha256');
+      const out = fs.createWriteStream(partPath);
+      let downloaded = 0;
+      let lastEmit = 0;
+      res.on('data', (chunk) => {
+        downloaded += chunk.length;
+        hash.update(chunk);
+        const now = Date.now();
+        if (now - lastEmit >= 200 && win && !win.isDestroyed()) {
+          lastEmit = now;
+          const percent = total > 0 ? Math.min(99, Math.round((downloaded / total) * 100)) : 0;
+          win.webContents.send('update:progress', { status: 'DOWNLOADING', percent, downloaded, total });
+        }
+      });
+      res.pipe(out);
+      out.on('finish', () => out.close(() => resolve({ downloaded, sha256: hash.digest('hex') })));
+      out.on('error', (err) => reject(err));
+    }).on('error', reject);
+  });
+
+  try {
+    const res = await downloadUrl(url);
+    if (expectedSize > 0 && res.downloaded !== expectedSize) {
+      throw new Error(`Downloaded EXE size mismatch (${res.downloaded} vs ${expectedSize})`);
+    }
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('update:progress', { status: 'VERIFYING', percent: 100, downloaded: res.downloaded, total: res.downloaded });
+    }
+    if (res.sha256.toLowerCase() !== expected) {
+      throw new Error('SHA-256 verification failed. Corrupt installer deleted.');
+    }
+    const fd = fs.openSync(partPath, 'r');
+    const hdr = Buffer.alloc(2);
+    fs.readSync(fd, hdr, 0, 2, 0);
+    fs.closeSync(fd);
+    if (hdr.toString('ascii') !== 'MZ') {
+      throw new Error('Downloaded file is not a valid Windows executable');
+    }
+    fs.renameSync(partPath, finalPath);
+
+    const portableTarget = process.env.PORTABLE_EXECUTABLE_FILE;
+    if (portableTarget && fs.existsSync(portableTarget)) {
+      const helperPath = path.join(stageDir, 'apply-portable.ps1');
+      const bakPath = portableTarget + '.bak';
+      const ps = [
+        `$pidToWait = ${process.pid}`,
+        `while (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 250 }`,
+        `$target = '${portableTarget.replace(/'/g, "''")}'`,
+        `$bak = '${bakPath.replace(/'/g, "''")}'`,
+        `$next = '${finalPath.replace(/'/g, "''")}'`,
+        `try {`,
+        `  Copy-Item -LiteralPath $target -Destination $bak -Force`,
+        `  Copy-Item -LiteralPath $next -Destination $target -Force`,
+        `  $p = Start-Process -FilePath $target -PassThru`,
+        `  Start-Sleep -Seconds 2`,
+        `  if ($p.HasExited) { throw 'New executable exited early' }`,
+        `} catch {`,
+        `  if (Test-Path -LiteralPath $bak) { Copy-Item -LiteralPath $bak -Destination $target -Force }`,
+        `}`,
+      ].join('\r\n');
+      fs.writeFileSync(helperPath, ps, 'utf8');
+      const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', helperPath], { detached: true, stdio: 'ignore' });
+      child.unref();
+    } else {
+      const child = spawn(finalPath, [], { detached: true, stdio: 'ignore' });
+      child.unref();
+    }
+    setTimeout(() => app.quit(), 400);
+    return { status: 'INSTALLING', path: finalPath };
+  } catch (err) {
+    try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
+    try { if (fs.existsSync(finalPath)) fs.unlinkSync(finalPath); } catch {}
+    throw err;
+  }
+});
 ipcMain.handle('shell:show', (e, p) => { if (typeof p === 'string' && fs.existsSync(p)) shell.showItemInFolder(p); });
 ipcMain.handle('shell:open', (e, p) => { if (typeof p === 'string' && fs.existsSync(p)) shell.openPath(p); });
 ipcMain.handle('notify:task', (e, t) => {

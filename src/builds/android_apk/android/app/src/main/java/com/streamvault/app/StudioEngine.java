@@ -1,5 +1,6 @@
 package com.streamvault.app;
 
+import android.app.Activity;
 import android.app.Application;
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -8,9 +9,11 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.os.StatFs;
 import android.provider.MediaStore;
+import java.util.Locale;
 
 import androidx.activity.result.ActivityResult;
 import androidx.browser.customtabs.CustomTabColorSchemeParams;
@@ -1191,6 +1194,326 @@ public class StudioEngine extends Plugin {
         String s = (raw == null ? "theme.studio-theme.json" : raw.trim()).replaceAll("[^A-Za-z0-9._-]+", "-");
         if (!s.toLowerCase(Locale.US).endsWith(".json")) s = s + ".studio-theme.json";
         return s;
+    }
+
+    @PluginMethod
+    public void getAppUpdateInfo(PluginCall call) {
+        try {
+            android.content.pm.PackageManager pm = getContext().getPackageManager();
+            String pkg = getContext().getPackageName();
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                    : android.content.pm.PackageManager.GET_SIGNATURES;
+            android.content.pm.PackageInfo pi = pm.getPackageInfo(pkg, flags);
+            long vc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
+            String certSha = extractPackageCertSha256(pi);
+            JSObject o = new JSObject();
+            o.put("packageId", pkg);
+            o.put("versionName", pi.versionName != null ? pi.versionName : "3.15.0");
+            o.put("versionCode", vc);
+            o.put("signingCertSha256", certSha);
+            call.resolve(o);
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+
+    @PluginMethod
+    public void verifyEd25519(PluginCall call) {
+        try {
+            String payload = call.getString("payload", "");
+            String sigB64 = call.getString("signatureB64", "");
+            String pubB64 = call.getString("publicKeyB64", "");
+            if (Build.VERSION.SDK_INT < 33) {
+                JSObject o = new JSObject();
+                o.put("supported", false);
+                call.resolve(o);
+                return;
+            }
+            byte[] rawPub = android.util.Base64.decode(pubB64, android.util.Base64.DEFAULT);
+            byte[] sigBytes = android.util.Base64.decode(sigB64, android.util.Base64.DEFAULT);
+            // Wrap 32-byte raw Ed25519 public key into X.509 SPKI DER (12-byte prefix)
+            byte[] spkiPrefix = new byte[] { 0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00 };
+            byte[] spki = new byte[spkiPrefix.length + rawPub.length];
+            System.arraycopy(spkiPrefix, 0, spki, 0, spkiPrefix.length);
+            System.arraycopy(rawPub, 0, spki, spkiPrefix.length, rawPub.length);
+            java.security.KeyFactory kf = java.security.KeyFactory.getInstance("Ed25519");
+            java.security.PublicKey pub = kf.generatePublic(new java.security.spec.X509EncodedKeySpec(spki));
+            java.security.Signature sig = java.security.Signature.getInstance("Ed25519");
+            sig.initVerify(pub);
+            sig.update(payload.getBytes(StandardCharsets.UTF_8));
+            boolean valid = sig.verify(sigBytes);
+            JSObject o = new JSObject();
+            o.put("supported", true);
+            o.put("valid", valid);
+            call.resolve(o);
+        } catch (Throwable t) {
+            JSObject o = new JSObject();
+            o.put("supported", false);
+            call.resolve(o);
+        }
+    }
+
+    @PluginMethod
+    public void canRequestPackageInstalls(PluginCall call) {
+        boolean allowed = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            allowed = getContext().getPackageManager().canRequestPackageInstalls();
+        }
+        JSObject o = new JSObject();
+        o.put("allowed", allowed);
+        call.resolve(o);
+    }
+
+    @PluginMethod
+    public void openInstallPermissionSettings(PluginCall call) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
+                i.setData(Uri.parse("package:" + getContext().getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(i);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+
+    @PluginMethod
+    public void downloadAndVerifyUpdate(final PluginCall call) {
+        final String urlStr = call.getString("url", "");
+        final String rawName = call.getString("filename", "StreamVault-Android.apk");
+        final String expectedSha = call.getString("expectedSha256", "").toLowerCase(Locale.US).trim();
+        final long expectedSize = call.getData().optLong("expectedSize", 0L);
+        final String expectedPkg = call.getString("expectedPackageId", getContext().getPackageName());
+        final long expectedVc = call.getData().optLong("expectedVersionCode", 0L);
+        final String expectedCert = call.getString("expectedCertSha256", "").toLowerCase(Locale.US).trim();
+
+        pool.execute(() -> {
+            File partFile = null;
+            File finalFile = null;
+            try {
+                if (!isTrustedUpdateUrl(urlStr)) {
+                    throw new Exception("Untrusted update download URL");
+                }
+                if (expectedSha.length() != 64) {
+                    throw new Exception("Missing valid SHA-256 checksum");
+                }
+                String safeName = rawName.replaceAll("[^A-Za-z0-9._-]+", "-");
+                if (!safeName.toLowerCase(Locale.US).endsWith(".apk")) safeName = safeName + ".apk";
+                File baseDir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                if (baseDir == null) baseDir = getContext().getFilesDir();
+                File updateDir = new File(baseDir, "updates");
+                if (!updateDir.exists()) updateDir.mkdirs();
+
+                finalFile = new File(updateDir, safeName);
+                partFile = new File(updateDir, safeName + ".part");
+                if (finalFile.exists()) finalFile.delete();
+
+                downloadFileWithResume(urlStr, partFile, expectedSize);
+
+                if (expectedSize > 0 && partFile.length() != expectedSize) {
+                    partFile.delete();
+                    throw new Exception("Downloaded APK size mismatch (" + partFile.length() + " vs " + expectedSize + ")");
+                }
+
+                notifyUpdateProgress("VERIFYING", 100, partFile.length(), partFile.length());
+                String actualSha = sha256File(partFile);
+                if (!actualSha.equalsIgnoreCase(expectedSha)) {
+                    partFile.delete();
+                    throw new Exception("SHA-256 verification failed. Corrupt APK deleted.");
+                }
+
+                if (!partFile.renameTo(finalFile)) {
+                    throw new Exception("Failed to stage verified APK");
+                }
+
+                // Verify APK package ID, versionCode, and signing certificate compatibility
+                android.content.pm.PackageManager pm = getContext().getPackageManager();
+                int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                        : android.content.pm.PackageManager.GET_SIGNATURES;
+                android.content.pm.PackageInfo archInfo = pm.getPackageArchiveInfo(finalFile.getAbsolutePath(), flags);
+                if (archInfo == null) {
+                    finalFile.delete();
+                    throw new Exception("Downloaded file is not a valid Android APK");
+                }
+                if (!expectedPkg.equals(archInfo.packageName)) {
+                    finalFile.delete();
+                    throw new Exception("Package ID mismatch: " + archInfo.packageName);
+                }
+                android.content.pm.PackageInfo curInfo = pm.getPackageInfo(getContext().getPackageName(), flags);
+                long curVc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? curInfo.getLongVersionCode() : curInfo.versionCode;
+                long newVc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? archInfo.getLongVersionCode() : archInfo.versionCode;
+                if (newVc < curVc || (expectedVc > 0 && newVc < expectedVc)) {
+                    finalFile.delete();
+                    throw new Exception("APK downgrade blocked (new=" + newVc + ", installed=" + curVc + ")");
+                }
+                String installedCert = extractPackageCertSha256(curInfo);
+                String newCert = extractPackageCertSha256(archInfo);
+                if (!installedCert.isEmpty() && !newCert.isEmpty() && !installedCert.equalsIgnoreCase(newCert)) {
+                    finalFile.delete();
+                    throw new Exception("Signing certificate mismatch with installed APK");
+                }
+                if (!expectedCert.isEmpty() && !newCert.isEmpty() && !expectedCert.equalsIgnoreCase(newCert)) {
+                    finalFile.delete();
+                    throw new Exception("Signing certificate does not match release manifest");
+                }
+
+                JSObject o = new JSObject();
+                o.put("path", finalFile.getAbsolutePath());
+                o.put("sha256", actualSha);
+                o.put("size", finalFile.length());
+                o.put("versionCode", newVc);
+                call.resolve(o);
+            } catch (Exception e) {
+                if (partFile != null && partFile.exists()) partFile.delete();
+                call.reject(message(e));
+            }
+        });
+    }
+
+    @PluginMethod
+    public void launchApkInstaller(PluginCall call) {
+        try {
+            String path = call.getString("path", "");
+            File apk = new File(path);
+            if (!apk.isFile()) {
+                call.reject("Verified APK file not found");
+                return;
+            }
+            Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", apk);
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
+            intent.setClipData(android.content.ClipData.newRawUri("apk", uri));
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject(message(e));
+        }
+    }
+
+    private void notifyUpdateProgress(String status, int percent, long downloaded, long total) {
+        JSObject ev = new JSObject();
+        ev.put("status", status);
+        ev.put("percent", percent);
+        ev.put("downloaded", downloaded);
+        ev.put("total", total);
+        notifyListeners("updateProgress", ev);
+    }
+
+    private static boolean isTrustedUpdateUrl(String raw) {
+        try {
+            java.net.URL u = new java.net.URL(raw);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost().toLowerCase(Locale.US);
+            return host.equals("github.com")
+                    || host.equals("api.github.com")
+                    || host.equals("objects.githubusercontent.com")
+                    || host.equals("release-assets.githubusercontent.com")
+                    || host.endsWith(".githubusercontent.com");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void downloadFileWithResume(String urlStr, File partFile, long expectedSize) throws Exception {
+        int maxAttempts = 3;
+        Exception lastErr = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            java.net.HttpURLConnection conn = null;
+            try {
+                long existing = partFile.isFile() ? partFile.length() : 0L;
+                if (expectedSize > 0 && existing > expectedSize) {
+                    partFile.delete();
+                    existing = 0L;
+                }
+                conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection();
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(15000);
+                conn.setReadTimeout(30000);
+                if (existing > 0) conn.setRequestProperty("Range", "bytes=" + existing + "-");
+                int code = conn.getResponseCode();
+                if (code == 416) {
+                    partFile.delete();
+                    continue;
+                }
+                if (code != 200 && code != 206) {
+                    throw new Exception("HTTP " + code);
+                }
+                if (!isTrustedUpdateUrl(conn.getURL().toString())) {
+                    throw new Exception("Redirected to untrusted host");
+                }
+                boolean append = (code == 206 && existing > 0);
+                if (!append && existing > 0) {
+                    partFile.delete();
+                    existing = 0L;
+                }
+                long contentLen = conn.getContentLengthLong();
+                long total = contentLen > 0 ? (existing + contentLen) : expectedSize;
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(partFile, append)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    long downloaded = existing;
+                    long lastEmit = 0L;
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        downloaded += n;
+                        long now = android.os.SystemClock.elapsedRealtime();
+                        if (now - lastEmit >= 200) {
+                            lastEmit = now;
+                            int pct = total > 0 ? (int) Math.min(99, Math.round(downloaded * 100.0 / total)) : 0;
+                            notifyUpdateProgress("DOWNLOADING", pct, downloaded, total);
+                        }
+                    }
+                    out.flush();
+                }
+                return;
+            } catch (Exception e) {
+                lastErr = e;
+                if (attempt < maxAttempts) {
+                    try { Thread.sleep(1000L * attempt); } catch (InterruptedException ignored) {}
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        throw lastErr != null ? lastErr : new Exception("Download failed");
+    }
+
+    private static String sha256File(File f) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new FileInputStream(f)) {
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+        }
+        byte[] digest = md.digest();
+        StringBuilder sb = new StringBuilder(64);
+        for (byte b : digest) sb.append(String.format(Locale.US, "%02x", b & 0xFF));
+        return sb.toString();
+    }
+
+    private static String extractPackageCertSha256(android.content.pm.PackageInfo pi) {
+        try {
+            android.content.pm.Signature[] sigs = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && pi.signingInfo != null) {
+                sigs = pi.signingInfo.getApkContentsSigners();
+            } else {
+                sigs = pi.signatures;
+            }
+            if (sigs == null || sigs.length == 0) return "";
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(sigs[0].toByteArray());
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : digest) sb.append(String.format(Locale.US, "%02x", b & 0xFF));
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     @PluginMethod

@@ -122,11 +122,15 @@ edit(stringsPath, (s) => {
 
 // 4. Patch android/app/build.gradle
 const ytdlpVer = process.env.YTDLP_ANDROID_VERSION || '0.18.1';
-const buildVersionCode = Math.floor(Date.now() / 60000);
+const versionMetaPath = path.join(here, '..', '..', 'version.json');
+const versionMeta = fs.existsSync(versionMetaPath) ? JSON.parse(fs.readFileSync(versionMetaPath, 'utf8')) : { version: '3.15.0', build_number: 31500 };
+const buildVersionCode = Number(process.env.SV_BUILD_NUMBER || versionMeta.build_number || Math.floor(Date.now() / 60000));
+const buildVersionName = String(process.env.SV_VERSION || versionMeta.version || '3.15.0');
 edit(path.join(appDir, 'build.gradle'), (s) => {
   s = s.replace(/namespace\s+"[^"]+"/, 'namespace "com.streamvault.app"');
   s = s.replace(/applicationId\s+"[^"]+"/, 'applicationId "com.streamvault.app"');
   s = s.replace(/versionCode\s+\d+/, `versionCode ${buildVersionCode}`);
+  s = s.replace(/versionName\s+"[^"]+"/, `versionName "${buildVersionName}"`);
   if (!s.includes('useLegacyPackaging')) {
     s = s.replace(/android\s*\{/, (m) => `${m}\n    // streamvault: yt-dlp ships native binaries that must be extracted at install time\n    packagingOptions { jniLibs { useLegacyPackaging = true } }`);
   }
@@ -200,6 +204,7 @@ edit(manifestPath, (s) => {
     'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
     'android.permission.SCHEDULE_EXACT_ALARM',
     'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+    'android.permission.REQUEST_INSTALL_PACKAGES',
   ];
   for (const p of perms) {
     if (!s.includes(p)) {

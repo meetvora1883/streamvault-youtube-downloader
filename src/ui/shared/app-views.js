@@ -503,6 +503,31 @@
       const c = h(`<div class="row"><input class="input" readonly value="${esc(A.config.download_dir || '')}" aria-label="Download folder"><button class="btn secondary">${icon('folder')}Change</button></div>`); $('button', c).onclick = changeDir; b.append(row('Download folder', `${A.config.free_h || '—'} free. ${A.config.local ? '' : 'Set on the server.'}`, c));
     },
     Advanced: (b) => {
+      const buildUpdateCfgRows = () => {
+        if (!S.updater) return [];
+        const uc = S.updater.getCfg();
+        const repoIn = h(`<input class="input" value="${esc(`${uc.owner}/${uc.repo}`)}" placeholder="owner/repo" aria-label="GitHub repository">`);
+        repoIn.onchange = () => {
+          const parts = repoIn.value.trim().split('/');
+          if (parts.length === 2 && parts[0] && parts[1]) {
+            S.updater.saveCfg({ owner: parts[0], repo: parts[1] });
+            say('success', 'Update Source', `GitHub repo set to ${parts[0]}/${parts[1]}`);
+          } else {
+            say('warning', 'Invalid Repository', 'Use owner/repo format.');
+          }
+        };
+        const chSel = document.createElement('div');
+        dd(chSel, {
+          options: opt([['stable', 'Stable', 'Verified production releases only'], ['beta', 'Beta', 'Includes prereleases']]),
+          value: uc.channel || 'stable',
+          ariaLabel: 'Release channel',
+          onChange: (v) => { S.updater.saveCfg({ channel: v }); say('info', 'Release Channel', `Switched to ${v} channel`); },
+        });
+        return [
+          row('GitHub Update Repository', 'Public GitHub repository used for signed releases.', repoIn),
+          row('Release Channel', 'Stable receives verified releases only; Beta includes prereleases.', chSel),
+        ];
+      };
       if (A.config.native) {
         const up = h('<button class="btn primary">Update yt-dlp</button>');
         up.onclick = async () => { up.classList.add('loading'); try { const r = await S.api.post('/api/ytdlp/update'); S.modal.alert({ title: 'Engine updated', msg: r.message, kind: 'success' }); } catch (x) { fail(x); } finally { up.classList.remove('loading'); } };
@@ -510,7 +535,8 @@
           row('Android Native Engine', 'Bundles yt-dlp, FFmpeg, QuickJS (libqjs.so), and Aria2c on-device.', h('<span class="badge ok">QuickJS + Aria2c</span>')),
           row('Update yt-dlp', 'Pulls the latest yt-dlp extractor update to resolve YouTube format changes.', up),
           row('FFmpeg', 'Bundled inside StreamVault APK.', h('<span class="badge ok">Installed</span>')),
-          row('Output Folder', 'Public Downloads folder (MediaScanner indexed).', h(`<span class="badge">${esc(A.config.download_subdir_display || 'Downloads/StreamVault')}</span>`))
+          row('Output Folder', 'Public Downloads folder (MediaScanner indexed).', h(`<span class="badge">${esc(A.config.download_subdir_display || 'Downloads/StreamVault')}</span>`)),
+          ...buildUpdateCfgRows()
         );
         return;
       }
@@ -519,7 +545,7 @@
       const c2 = h('<button class="btn secondary">Test download</button>'); c2.onclick = diag(true);
       const up = h(`<button class="btn secondary">${A.config.native ? 'Update yt-dlp (Nightly)' : 'Update yt-dlp'}</button>`); up.onclick = async () => { up.classList.add('loading'); try { const r = await S.api.post('/api/ytdlp/update'); S.modal.alert({ title: 'yt-dlp updated', msg: r.message, kind: 'success' }); } catch (x) { fail(x); } finally { up.classList.remove('loading'); } };
       b.append(row('Diagnostics', 'Checks yt-dlp, FFmpeg, Deno, folders and internet. “Test download” fetches a short public clip.', (() => { const w = h('<div class="row wrap"></div>'); w.append(c1, c2); return w; })()), row('Update yt-dlp', A.config.native ? 'Pulls the latest yt-dlp nightly build to bypass YouTube sign-in walls.' : 'Fixes most “download suddenly stopped working” problems. Restart StreamVault afterwards.', up));
-      const u = h('<button class="btn secondary">Check yt-dlp version</button>'); u.onclick = async () => { u.classList.add('loading'); try { const r = await S.api.get('/api/ytdlp/version'); say(r.update_available ? 'warning' : 'success', 'yt-dlp', r.latest ? (r.update_available ? `Update available: ${r.installed} → ${r.latest}. Run: pip install -U yt-dlp` : `Up to date (${r.installed})`) : r.error); } catch (e) { fail(e); } finally { u.classList.remove('loading'); } }; b.append(row('yt-dlp version', `Installed: ${A.config.ytdlp || 'unknown'}`, u), row('FFmpeg', A.config.ffmpeg ? 'Found' : 'Not found on this server. Run 1_setup_windows.bat.', h(`<span class="badge ${A.config.ffmpeg ? 'ok' : 'err'}">${A.config.ffmpeg ? 'Installed' : 'Missing'}</span>`))); },
+      const u = h('<button class="btn secondary">Check yt-dlp version</button>'); u.onclick = async () => { u.classList.add('loading'); try { const r = await S.api.get('/api/ytdlp/version'); say(r.update_available ? 'warning' : 'success', 'yt-dlp', r.latest ? (r.update_available ? `Update available: ${r.installed} → ${r.latest}. Run: pip install -U yt-dlp` : `Up to date (${r.installed})`) : r.error); } catch (e) { fail(e); } finally { u.classList.remove('loading'); } }; b.append(row('yt-dlp version', `Installed: ${A.config.ytdlp || 'unknown'}`, u), row('FFmpeg', A.config.ffmpeg ? 'Found' : 'Not found on this server. Run 1_setup_windows.bat.', h(`<span class="badge ${A.config.ffmpeg ? 'ok' : 'err'}">${A.config.ffmpeg ? 'Installed' : 'Missing'}</span>`)), ...buildUpdateCfgRows()); },
     'Developer Logs': (b) => {
       let logs = [];
       let filter = 'all';
@@ -607,9 +633,97 @@
     };
     draw();
   };
+  const showUpdateModal = (upd) => {
+    const notesList = Array.isArray(upd.notes?.details) ? upd.notes.details : [];
+    const handoffHint = A.config.native
+      ? 'After SHA-256 verification, Android’s package installer will open so you can approve the update.'
+      : (S.env.electron ? 'After SHA-256 verification, StreamVault will close and launch the verified Windows installer.' : 'Opens the verified GitHub Release download.');
+    const body = h(`<div class="list" style="gap:12px">
+      <div class="row wrap" style="gap:8px;align-items:center">
+        <span class="badge ok">Ed25519 Verified</span>
+        <span class="badge">${esc(upd.asset || 'Release')}</span>
+        ${upd.size ? `<span class="badge">${esc(S.fmtBytes(upd.size))}</span>` : ''}
+      </div>
+      <div class="dim" style="font-size:13px">${esc(upd.notes?.summary || 'A new verified release is ready.')}</div>
+      ${notesList.length ? `<ul style="margin:0;padding-left:18px;font-size:12.5px">${notesList.map((d) => `<li>${esc(d)}</li>`).join('')}</ul>` : ''}
+      <div id="sv-upd-prog" hidden>
+        <div class="progress"><i style="width:0%"></i></div>
+        <div class="dim tnum" id="sv-upd-stat" style="font-size:12px;margin-top:6px">Preparing download…</div>
+      </div>
+      <div class="faint" style="font-size:12px">${handoffHint}</div>
+    </div>`);
+    return S.modal.open({
+      title: `Update Available: v${upd.version}`,
+      body,
+      wide: true,
+      dismissValue: 'later',
+      actions: [
+        ...(!upd.mandatory ? [{ label: 'Skip Version', variant: 'ghost', value: 'skip' }] : []),
+        { label: 'Remind Later', variant: 'secondary', value: 'later' },
+        { label: 'Download & Install', variant: 'primary', value: '__install__' },
+      ],
+      onMount: (b, done) => {
+        const foot = b.parentElement.querySelector('.primary');
+        if (!foot) return;
+        foot.onclick = async () => {
+          foot.classList.add('loading');
+          foot.disabled = true;
+          const pw = $('#sv-upd-prog', b);
+          const bar = $('.progress > i', b);
+          const st = $('#sv-upd-stat', b);
+          pw.hidden = false;
+          try {
+            await S.updater.downloadAndInstall(upd, (ev) => {
+              const pct = ev.percent || 0;
+              bar.style.width = `${pct}%`;
+              st.textContent = ev.status === 'VERIFYING'
+                ? 'Verifying SHA-256 & package signature…'
+                : `Downloading… ${pct}% (${S.fmtBytes(ev.downloaded || 0)} / ${S.fmtBytes(ev.total || upd.size || 0)})`;
+            });
+            done('installed');
+          } catch (e) {
+            st.textContent = (e && e.message) || 'Update failed';
+            foot.classList.remove('loading');
+            foot.disabled = false;
+            fail(e);
+          }
+        };
+      },
+    }).then((choice) => {
+      if (choice === 'skip') { S.updater.skipVersion(upd.version); say('info', 'Update Skipped', `Skipped v${upd.version}`); }
+      else if (choice === 'later') { S.updater.remindLater(24); }
+    });
+  };
+
   const wireAbout = (root, inSettings) => {
     const ub = $('#sv-about-upd', root);
     if (ub) ub.onclick = async () => { ub.classList.add('loading'); try { const r = await S.api.post('/api/ytdlp/update'); say('success', 'Engine', r.message || 'Up to date'); } catch (e) { fail(e); } finally { ub.classList.remove('loading'); } };
+    const appUpd = $('#sv-app-upd', root);
+    if (appUpd && S.updater) {
+      appUpd.onclick = async () => {
+        appUpd.classList.add('loading');
+        try {
+          const res = await S.updater.checkForUpdates({ manual: true, appConfig: A.config });
+          const diagPre = $('#sv-upd-diag-pre', root);
+          if (diagPre) diagPre.textContent = S.updater.getDiagnosticsText();
+          if (res.status === S.updater.STATES.UPDATE_AVAILABLE) {
+            await showUpdateModal(res);
+          } else if (res.status === S.updater.STATES.CURRENT) {
+            say('success', 'Up to date', res.message || "You're using the latest version of StreamVault.");
+          } else {
+            say('warning', 'Update Check', res.message || 'Unable to check for updates.');
+          }
+        } catch (e) { fail(e); }
+        finally { appUpd.classList.remove('loading'); }
+      };
+    }
+    const copyDiag = $('#sv-copy-upd-diag', root);
+    if (copyDiag && S.updater) {
+      copyDiag.onclick = () => {
+        S.copy(S.updater.getDiagnosticsText());
+        say('success', 'Copied', 'Update diagnostics copied to clipboard.');
+      };
+    }
     const vp = $('#sv-ver-pill', root);
     if (vp) {
       let taps = 0, timer = null;
@@ -634,15 +748,19 @@
     const modeLabel = A.config.native ? '100% On-Device (Private)' : A.config.local ? 'Local Engine' : 'Server-Side Processing';
     const storageLoc = A.config.native ? (A.config.download_subdir_display || 'Downloads / StreamVault') : (A.config.download_dir || 'Server storage');
     const showKeys = !isMob && matchMedia('(pointer:fine)').matches;
+    const uCfg = S.updater ? S.updater.getCfg() : { channel: 'stable' };
+    const uDiag = S.updater ? S.updater.getDiag() : {};
+    const lastCheckStr = uDiag.lastCheckAt ? new Date(uDiag.lastCheckAt).toLocaleString() : 'Never';
     return `<div class="list" style="gap:14px">
       <div class="row" style="gap:14px;align-items:center">
         <span class="logo-mark" style="width:44px;height:44px;border-radius:12px;box-shadow:0 6px 20px color-mix(in srgb,var(--accent) 30%,transparent)"></span>
         <div class="grow">
-          <div class="row wrap" style="gap:8px;align-items:center"><h2 style="margin:0">StreamVault</h2><span class="badge live" id="sv-ver-pill" style="cursor:pointer" title="Tap 5 times to toggle Developer Mode">v${esc(A.config.version || '3.8.0')} · ${edition}</span></div>
-          <div class="dim" style="font-size:13px">Fast, private on-device media archiver</div>
+          <div class="row wrap" style="gap:8px;align-items:center"><h2 style="margin:0">StreamVault</h2><span class="badge live" id="sv-ver-pill" style="cursor:pointer" title="Tap 5 times to toggle Developer Mode">v${esc(A.config.version || '3.15.0')} · ${edition}</span></div>
+          <div class="dim" style="font-size:13px">Fast, private on-device media archiver · ${esc(uCfg.channel || 'stable')} channel</div>
         </div>
       </div>
       <div class="list" style="gap:0;border:1px solid var(--border);border-radius:var(--radius);padding:4px 12px">
+        <div class="set-row" style="padding:10px 0"><div><div>Application Updates</div><div class="d">Last checked: ${esc(lastCheckStr)}</div></div><div class="ctl row" style="gap:8px"><button type="button" class="btn sm primary" id="sv-app-upd"><span class="spinner" hidden></span>Check for Updates</button></div></div>
         <div class="set-row" style="padding:10px 0"><div><div>Engine Status</div></div><div class="ctl row" style="gap:8px"><span class="badge ok">Ready</span>${A.config.native ? '<button type="button" class="btn sm secondary" id="sv-about-upd">Check for Engine Updates</button>' : ''}</div></div>
         <div class="set-row" style="padding:10px 0"><div><div>Processing Mode</div></div><div class="ctl dim">${modeLabel}</div></div>
         <div class="set-row" style="padding:10px 0;border-bottom:0"><div><div>Storage Location</div></div><div class="ctl dim tnum" style="overflow-wrap:anywhere">${esc(storageLoc)}</div></div>
@@ -654,6 +772,7 @@
           ${A.config.native ? `<span class="badge ${A.config.js_runtime ? 'ok' : 'warn'}">QuickJS ${A.config.js_runtime ? 'Ready' : 'Missing'} + Aria2c</span>` : ''}
         </div>
       </details>
+      ${S.updater ? `<details class="errdet"><summary style="cursor:pointer;font-weight:600;font-size:13px">Update Diagnostics</summary><div class="list" style="gap:8px;margin-top:10px"><pre id="sv-upd-diag-pre" style="margin:0;white-space:pre-wrap;font-size:11.5px">${esc(S.updater.getDiagnosticsText())}</pre><div class="row" style="justify-content:flex-end"><button type="button" class="btn sm secondary" id="sv-copy-upd-diag">Copy Diagnostics</button></div></div></details>` : ''}
       ${showKeys ? '<h3>Keyboard shortcuts</h3><div class="list" style="gap:6px"><div><span class="kbd">Ctrl</span> + <span class="kbd">K</span> focus link field</div><div><span class="kbd">Ctrl</span> + <span class="kbd">B</span> collapse sidebar</div><div><span class="kbd">Alt</span> + <span class="kbd">1</span>–<span class="kbd">9</span> switch section</div><div><span class="kbd">Esc</span> close menus and dialogs</div></div>' : ''}
       <div class="faint" style="font-size:12px">For personal &amp; authorized media only. Does not bypass DRM or paywalls.</div>
     </div>`;

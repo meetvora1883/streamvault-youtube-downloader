@@ -1,2 +1,2 @@
 """StreamVault backend."""
-__version__ = "3.0.0"
+__version__ = "3.15.0"
