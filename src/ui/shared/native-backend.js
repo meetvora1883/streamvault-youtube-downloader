@@ -33,7 +33,14 @@
   }
 
   /* ---------- helpers ported from the server engine ---------- */
-  const validateUrl = (u) => { u = (u || '').trim(); if (!/^https?:\/\/[^\s]{3,2040}$/.test(u)) throw E('Enter a full http(s) link', 422); return u; };
+  const validateUrl = (u) => {
+    u = (u || '').trim();
+    if (!/^https?:\/\/[^\s]{3,2040}$/.test(u)) throw E('Enter a full http(s) link', 422);
+    if (/^https?:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+(?:\/(releases|issues|pull|commit|tree|blob)|$)/i.test(u)) {
+      throw E('That is a GitHub repository/release page, not a video link. Use Settings → About → Check for Updates for app updates.', 422);
+    }
+    return u;
+  };
   function extractYtdlpError(msg) {
     const clean = String(msg || '').replace(/\x1b\[[0-9;]*m/g, '').trim();
     if (!clean) return '';
@@ -197,10 +204,17 @@
         ? `${(t.audio_format || settings.audio_format).toUpperCase()} ${t.bitrate || settings.audio_bitrate}k`
         : (t.height ? `${t.height}p` : 'Best');
       if (plugin.enqueueNativeDownload) {
+        const primaryArgs = buildArgs(t, engine.downloadDir);
+        const fallbackArgs = primaryArgs.map((arg, idx) =>
+          (idx > 0 && primaryArgs[idx - 1] === '--extractor-args')
+            ? 'youtube:player_client=tv,android_vr,ios,mweb;skip=translated_subs'
+            : arg
+        );
         await plugin.enqueueNativeDownload({
           id: t.id,
           url: t.url,
-          args: buildArgs(t, engine.downloadDir),
+          args: primaryArgs,
+          fallbackArgs,
           title: t.title || 'StreamVault Media',
           channel: t.channel || '',
           thumbnail: t.thumbnail || '',
@@ -299,7 +313,7 @@
   };
   async function config() {
     let free = null; try { free = (await plugin.storageInfo()).free; } catch { }
-    return { version: '3.15.0', ffmpeg: true, js_runtime: engine.jsRuntime, po_token_server: !!engine.poTokenServer, aria2c_ready: !!engine.aria2cReady, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, auth_mode: settings.auth_mode || 'standard', cookies: engine.cookies, account_email: engine.accountEmail || '', last_verified: engine.lastVerified || 0, download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
+    return { version: '3.16.0', ffmpeg: true, js_runtime: engine.jsRuntime, po_token_server: !!engine.poTokenServer, aria2c_ready: !!engine.aria2cReady, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, auth_mode: settings.auth_mode || 'standard', cookies: engine.cookies, account_email: engine.accountEmail || '', last_verified: engine.lastVerified || 0, download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
   }
   const inFlightInfo = new Map();
   const normCacheUrl = (u) => {

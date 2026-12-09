@@ -471,6 +471,8 @@ public class DownloadForegroundService extends Service {
         JSONArray rawArgs = payload.optJSONArray("args");
         if (rawArgs == null) rawArgs = payload.optJSONArray("primaryArgs");
         List<String> argsToRun = jsonArrayToList(rawArgs);
+        JSONArray rawFallback = payload.optJSONArray("fallbackArgs");
+        List<String> fallbackArgs = jsonArrayToList(rawFallback);
 
         TaskSnapshot snap = TaskSnapshot.fromJson(payload);
         snap.status = "DOWNLOADING";
@@ -610,6 +612,66 @@ public class DownloadForegroundService extends Service {
             return;
         }
 
+        if (lastErr != null && !PAUSED_IDS.contains(id) && !CANCELLED_IDS.contains(id)) {
+            String errLow = (lastErr.getMessage() != null ? lastErr.getMessage() : "").toLowerCase(Locale.US);
+            boolean shouldFallback = errLow.contains("403") || errLow.contains("sabr")
+                    || errLow.contains("requested format") || errLow.contains("po_token")
+                    || errLow.contains("new_player_ytcfg") || errLow.contains("only images");
+            if (shouldFallback) {
+                logDevEvent(ctx, id, t0, "fallback", "FALLBACK_SWITCH",
+                        "Primary client hit SABR/403; updating yt-dlp and retrying with tv,android_vr,ios,mweb");
+                try {
+                    StudioEngine.performAutoEngineUpdate(ctx);
+                } catch (Throwable ignored) {}
+
+                List<String> retryArgs = !fallbackArgs.isEmpty() ? fallbackArgs : buildFallbackArgs(argsToRun);
+                lastErr = null;
+                res = null;
+                try {
+                    PoTokenGenerator.start(ctx);
+                    YoutubeDLRequest retryReq = new YoutubeDLRequest(url);
+                    StudioEngine.addArgsList(retryReq, retryArgs);
+                    res = YoutubeDL.getInstance().execute(retryReq, id, (progress, eta, line) -> {
+                        if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) return kotlin.Unit.INSTANCE;
+                        String l = line != null ? line : "";
+                        if (l.contains("[Merger]") || l.contains("Merging")) {
+                            snap.status = "MERGING";
+                            snap.speed = 0;
+                            updateTask(ctx, snap.toJson());
+                            StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
+                            return kotlin.Unit.INSTANCE;
+                        }
+                        if (l.contains("[ExtractAudio]") || l.contains("[EmbedThumbnail]") || l.contains("[Metadata]") || l.contains("[FixupM4a]")) {
+                            snap.status = "EMBEDDING METADATA";
+                            snap.speed = 0;
+                            updateTask(ctx, snap.toJson());
+                            StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
+                            return kotlin.Unit.INSTANCE;
+                        }
+                        Matcher pm = pctPat.matcher(l);
+                        double rawPct = progress >= 0 ? progress : (pm.find() ? Double.parseDouble(pm.group(1)) : -1);
+                        if (rawPct >= 0) {
+                            snap.status = "DOWNLOADING";
+                            snap.percent = Math.min(99, (int) Math.round(rawPct));
+                            long now = SystemClock.elapsedRealtime();
+                            if (now - lastEmitMs[0] >= 500L) {
+                                lastEmitMs[0] = now;
+                                updateTask(ctx, snap.toJson());
+                                StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
+                            }
+                        }
+                        return kotlin.Unit.INSTANCE;
+                    });
+                } catch (Exception e2) {
+                    if (!PAUSED_IDS.contains(id) && !CANCELLED_IDS.contains(id)) {
+                        lastErr = e2;
+                        logDevEvent(ctx, id, t0, "error", "FALLBACK_ERROR",
+                                e2.getMessage() != null ? e2.getMessage() : "Fallback download failed");
+                    }
+                }
+            }
+        }
+
         if (lastErr == null && res != null) {
             try {
                 String out = res.getOut() != null ? res.getOut() : "";
@@ -649,6 +711,27 @@ public class DownloadForegroundService extends Service {
         updateTask(ctx, snap.toJson());
         StreamVaultNotificationPlugin.dispatchNativeTaskUpdate(snap.toJson());
         releaseWakeLockIfIdle();
+    }
+
+    private static List<String> buildFallbackArgs(List<String> primary) {
+        List<String> out = new ArrayList<>();
+        boolean replacedExtractor = false;
+        for (int i = 0; i < primary.size(); i++) {
+            String a = primary.get(i);
+            if ("--extractor-args".equals(a) && i + 1 < primary.size()) {
+                out.add("--extractor-args");
+                out.add("youtube:player_client=tv,android_vr,ios,mweb;skip=translated_subs");
+                replacedExtractor = true;
+                i++;
+            } else {
+                out.add(a);
+            }
+        }
+        if (!replacedExtractor) {
+            out.add("--extractor-args");
+            out.add("youtube:player_client=tv,android_vr,ios,mweb;skip=translated_subs");
+        }
+        return out;
     }
 
     @Override

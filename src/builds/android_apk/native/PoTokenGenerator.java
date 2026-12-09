@@ -99,6 +99,8 @@ public final class PoTokenGenerator {
             }, "StreamVault-PoTokenServer");
             t.setDaemon(true);
             t.start();
+            DownloadForegroundService.logDevEvent(appContext, "potoken", android.os.SystemClock.elapsedRealtime(),
+                    "timing", "POT_SERVER_READY", "Loopback PO Token server listening on 127.0.0.1:" + serverPort);
         } catch (IOException e) {
             Log.e(TAG, "Failed to start loopback PO Token server", e);
         }
@@ -198,7 +200,16 @@ public final class PoTokenGenerator {
             throw new HttpException(400, "Missing content_binding");
         }
 
-        MintedToken minted = mint(appContext, contentBinding);
+        MintedToken minted;
+        try {
+            minted = mint(appContext, contentBinding);
+            DownloadForegroundService.logDevEvent(appContext, "potoken", android.os.SystemClock.elapsedRealtime(),
+                    "timing", "POT_MINT_OK", "Minted PO Token (" + minted.poToken.length() + " chars)");
+        } catch (Exception e) {
+            DownloadForegroundService.logDevEvent(appContext, "potoken", android.os.SystemClock.elapsedRealtime(),
+                    "error", "POT_MINT_ERR", e.getMessage() != null ? e.getMessage() : "PO Token mint failed");
+            throw e;
+        }
         JSONObject out = new JSONObject();
         out.put("po_token", minted.poToken);
         out.put("expires_at", minted.expiresAtEpochSec);
@@ -293,8 +304,9 @@ public final class PoTokenGenerator {
                 webView = new WebView(ctx);
                 WebSettings ws = webView.getSettings();
                 ws.setJavaScriptEnabled(true);
+                ws.setDomStorageEnabled(true);
                 ws.setUserAgentString(USER_AGENT);
-                ws.setBlockNetworkLoads(true);
+                ws.setBlockNetworkLoads(false);
                 webView.addJavascriptInterface(this, JS_INTERFACE);
                 webView.setWebChromeClient(new WebChromeClient() {
                     @Override

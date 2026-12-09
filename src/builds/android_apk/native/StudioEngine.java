@@ -322,6 +322,12 @@ public class StudioEngine extends Plugin {
                     ready = true;
                 }
                 PoTokenGenerator.start(app);
+                long lastYtdlpUpd = getContext()
+                        .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                        .getLong("last_ytdlp_update", 0L);
+                if (lastYtdlpUpd == 0L || (System.currentTimeMillis() - lastYtdlpUpd) > 12L * 3600L * 1000L) {
+                    pool.execute(() -> performAutoEngineUpdate(app));
+                }
                 long cookiesStart = System.currentTimeMillis();
                 android.content.SharedPreferences prefs = getContext()
                         .getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE);

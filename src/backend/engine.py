@@ -38,6 +38,8 @@ class YtLog:
 def validate_url(url: str) -> str:
     url = (url or "").strip()
     if not URL_RE.match(url): raise ValueError("Enter a full http(s) link")
+    if re.match(r"^https?://(?:www\.)?github\.com/[^/]+/[^/]+(?:/(releases|issues|pull|commit|tree|blob)|$)", url, re.I):
+        raise ValueError("That is a GitHub repository/release page, not a video link.")
     return url
 
 
