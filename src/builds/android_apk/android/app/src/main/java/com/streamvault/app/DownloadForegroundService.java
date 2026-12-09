@@ -616,7 +616,8 @@ public class DownloadForegroundService extends Service {
             String errLow = (lastErr.getMessage() != null ? lastErr.getMessage() : "").toLowerCase(Locale.US);
             boolean shouldFallback = errLow.contains("403") || errLow.contains("sabr")
                     || errLow.contains("requested format") || errLow.contains("po_token")
-                    || errLow.contains("new_player_ytcfg") || errLow.contains("only images");
+                    || errLow.contains("new_player_ytcfg") || errLow.contains("only images")
+                    || errLow.contains("unable to extract");
             if (shouldFallback) {
                 logDevEvent(ctx, id, t0, "fallback", "FALLBACK_SWITCH",
                         "Primary client hit SABR/403; updating yt-dlp and retrying with tv,android_vr,ios,mweb");

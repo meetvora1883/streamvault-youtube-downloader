@@ -148,8 +148,16 @@ public class StudioEngine extends Plugin {
             }
             app.getSharedPreferences(DownloadForegroundService.PREFS_NAME, android.content.Context.MODE_PRIVATE)
                     .edit().putLong("last_ytdlp_update", System.currentTimeMillis()).apply();
+            String ver = "";
+            try { ver = String.valueOf(YoutubeDL.getInstance().versionName(app)); } catch (Throwable ignored) {}
+            DownloadForegroundService.logDevEvent(app, "engine", android.os.SystemClock.elapsedRealtime(),
+                    "timing", "YTDLP_AUTO_UPDATE", "yt-dlp status=" + (st != null ? st.name() : "DONE") + " ver=" + ver);
             return st == YoutubeDL.UpdateStatus.DONE || st == YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE;
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            if (ctx != null) {
+                DownloadForegroundService.logDevEvent(ctx, "engine", android.os.SystemClock.elapsedRealtime(),
+                        "error", "YTDLP_AUTO_UPDATE_ERR", err.getMessage() != null ? err.getMessage() : "Update failed");
+            }
             return false;
         } finally {
             sharedEngineLock.writeLock().unlock();
