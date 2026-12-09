@@ -56,8 +56,8 @@ public final class PoTokenGenerator {
     private static final String JS_INTERFACE = "PoTokenWebView";
     private static final int MAX_LINE = 8 * 1024;
     private static final int MAX_BODY = 64 * 1024;
-    private static final long INIT_TIMEOUT_SEC = 30;
-    private static final long MINT_TIMEOUT_SEC = 15;
+    private static final long INIT_TIMEOUT_SEC = 15;
+    private static final long MINT_TIMEOUT_SEC = 10;
 
     private static final String POT_KEY = UUID.randomUUID().toString().replace("-", "");
     private static final ExecutorService HTTP_POOL = Executors.newCachedThreadPool();
@@ -427,6 +427,10 @@ public final class PoTokenGenerator {
         }
 
         private void failInit(Throwable t) {
+            if (appContext != null) {
+                DownloadForegroundService.logDevEvent(appContext, "potoken", android.os.SystemClock.elapsedRealtime(),
+                        "error", "POT_INIT_ERR", t != null && t.getMessage() != null ? t.getMessage() : "BotGuard init failed");
+            }
             readyFuture.completeExceptionally(t);
             new Handler(Looper.getMainLooper()).post(this::close);
         }
@@ -454,8 +458,8 @@ public final class PoTokenGenerator {
     private static String postBotguard(String urlStr, String jsonBody) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(15000);
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(10000);
         conn.setDoOutput(true);
         conn.setRequestProperty("User-Agent", USER_AGENT);
         conn.setRequestProperty("Accept", "application/json");

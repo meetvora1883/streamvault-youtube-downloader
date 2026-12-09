@@ -7,7 +7,14 @@
   let dropdowns = [];
   const track = (d) => { dropdowns.push(d); return d; };
   const say = (type, title, msg) => S.toast.show({ type, title, msg });
-  const fail = (e) => { if (e.network) setOnline(false); say('error', 'Something went wrong', e.message); };
+  const fail = (e) => {
+    const msg = (e && e.message) ? String(e.message) : String(e || 'Unknown error');
+    document.dispatchEvent(new CustomEvent('sv-devlog', {
+      detail: { ts: Date.now(), elapsed: '+0.00s', taskId: 'ui', category: 'ERROR', stage: 'ACTION_ERROR', detail: msg },
+    }));
+    if (e && e.network) setOnline(false);
+    say('error', 'Something went wrong', msg);
+  };
 
   /* ---------- shell ---------- */
   function buildNav() {

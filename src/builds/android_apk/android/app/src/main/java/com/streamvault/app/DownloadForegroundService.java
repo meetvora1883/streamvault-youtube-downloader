@@ -530,6 +530,9 @@ public class DownloadForegroundService extends Service {
                     if (!firstByteLogged[0] && (l.contains("[youtube]") || l.contains("[info]") || l.contains("Destination:"))) {
                         lastBytesTime[0] = SystemClock.elapsedRealtime();
                     }
+                    if (l.contains("ERROR:") || l.contains("WARNING:")) {
+                        logDevEvent(ctx, id, t0, l.contains("ERROR:") ? "error" : "raw", "RAW_YTDLP", l);
+                    }
                     if (l.contains("[Merger]") || l.contains("Merging")) {
                         isMuxing[0] = true;
                         lastBytesTime[0] = SystemClock.elapsedRealtime();

@@ -711,6 +711,9 @@
           } else if (res.status === S.updater.STATES.CURRENT) {
             say('success', 'Up to date', res.message || "You're using the latest version of StreamVault.");
           } else {
+            document.dispatchEvent(new CustomEvent('sv-devlog', {
+              detail: { ts: Date.now(), elapsed: '+0.00s', taskId: 'update', category: 'ERROR', stage: 'UPDATE_CHECK_ERROR', detail: `${res.errorCode || 'FAILED'}: ${res.message || 'Unable to check for updates.'}` },
+            }));
             say('warning', 'Update Check', res.message || 'Unable to check for updates.');
           }
         } catch (e) { fail(e); }
