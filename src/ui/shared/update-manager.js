@@ -28,7 +28,7 @@
   };
 
   const PUBLIC_KEYS = {
-    'streamvault-release-key-1': 'iFBMCK3hV4FhDHXQ+UqrNAvZGs0qfmvDJadB68uwksA=',
+    'streamvault-release-key-1': '4QJU/MZ77Yo1Y1jtO07zRGznld6xZEAfn0GRC3tSOtI=',
   };
 
   const TRUSTED_HOSTS = new Set([
