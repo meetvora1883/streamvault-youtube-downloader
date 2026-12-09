@@ -1,8 +1,0 @@
-{
-  "appId": "com.streamvault.app",
-  "appName": "StreamVault",
-  "webDir": "www",
-  "android": {
-    "useLegacyBridge": true
-  }
-}
