@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('studioNative', {
   openThemeFile: () => ipcRenderer.invoke('dialog:openTheme'),
   verifyEd25519: (p) => ipcRenderer.invoke('update:verifyEd25519', p),
   getUpdateInfo: () => ipcRenderer.invoke('update:info'),
+  fetchUpdateText: (url) => ipcRenderer.invoke('update:fetchText', url),
   downloadAndInstallUpdate: (p) => ipcRenderer.invoke('update:downloadAndInstall', p),
   onUpdateProgress: (cb) => {
     const handler = (_, data) => cb(data);

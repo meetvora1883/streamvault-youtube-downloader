@@ -310,11 +310,18 @@
 
       if (manifestAsset && isTrustedGitHubUrl(manifestAsset.browser_download_url)) {
         try {
-          const mr = await fetch(manifestAsset.browser_download_url);
-          if (mr.ok) {
-            manifest = await mr.json();
-            sigRes = await verifyManifestSignature(manifest);
+          const se = window.Capacitor?.Plugins?.StudioEngine;
+          if (S.native && S.native.active && se && se.fetchUrlText) {
+            const r = await se.fetchUrlText({ url: manifestAsset.browser_download_url });
+            if (r && r.text) manifest = JSON.parse(r.text);
+          } else if (S.env && S.env.electron && window.studioNative?.fetchUpdateText) {
+            const txt = await window.studioNative.fetchUpdateText(manifestAsset.browser_download_url);
+            if (txt) manifest = JSON.parse(txt);
+          } else {
+            const mr = await fetch(manifestAsset.browser_download_url);
+            if (mr.ok) manifest = await mr.json();
           }
+          if (manifest) sigRes = await verifyManifestSignature(manifest);
         } catch {
           sigRes = { ok: false, reason: 'MANIFEST_FETCH_FAILED' };
         }

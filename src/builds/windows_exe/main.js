@@ -204,6 +204,33 @@ ipcMain.handle('update:info', () => ({
   distribution: process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'nsis',
   exePath: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath,
 }));
+ipcMain.handle('update:fetchText', async (e, urlStr) => {
+  const https = require('https');
+  const isTrusted = (raw) => {
+    try {
+      const u = new URL(String(raw || ''));
+      if (u.protocol !== 'https:') return false;
+      const h = u.hostname.toLowerCase();
+      return h === 'github.com' || h === 'api.github.com' || h.endsWith('.githubusercontent.com');
+    } catch { return false; }
+  };
+  const getText = (targetUrl, hops = 0) => new Promise((resolve, reject) => {
+    if (hops > 5) return reject(new Error('Too many redirects'));
+    if (!isTrusted(targetUrl)) return reject(new Error('Untrusted host'));
+    https.get(targetUrl, { headers: { 'User-Agent': 'StreamVault-Updater' } }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        return resolve(getText(res.headers.location, hops + 1));
+      }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode}`)); }
+      let data = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => resolve(data));
+    }).on('error', reject);
+  });
+  return getText(urlStr);
+});
 ipcMain.handle('update:verifyEd25519', (e, { payload, signatureB64, publicKeyB64 } = {}) => {
   try {
     const crypto = require('crypto');

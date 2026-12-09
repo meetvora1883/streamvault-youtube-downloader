@@ -508,7 +508,8 @@ public class DownloadForegroundService extends Service {
                         continue;
                     }
                     long idleMs = SystemClock.elapsedRealtime() - lastBytesTime[0];
-                    if (!execDone[0] && idleMs > 25000L) {
+                    long thresholdMs = firstByteLogged[0] ? 30000L : 60000L;
+                    if (!execDone[0] && idleMs > thresholdMs) {
                         stalled[0] = true;
                         logDevEvent(ctx, id, t0, "error", "STALL_WATCHDOG",
                                 String.format(Locale.US, "No progress for %.1fs (%d%%, %s, stage=%s) — cancelling stalled process",
@@ -526,6 +527,9 @@ public class DownloadForegroundService extends Service {
                 res = YoutubeDL.getInstance().execute(req, id, (progress, eta, line) -> {
                     if (PAUSED_IDS.contains(id) || CANCELLED_IDS.contains(id)) return kotlin.Unit.INSTANCE;
                     String l = line != null ? line : "";
+                    if (!firstByteLogged[0] && (l.contains("[youtube]") || l.contains("[info]") || l.contains("Destination:"))) {
+                        lastBytesTime[0] = SystemClock.elapsedRealtime();
+                    }
                     if (l.contains("[Merger]") || l.contains("Merging")) {
                         isMuxing[0] = true;
                         lastBytesTime[0] = SystemClock.elapsedRealtime();

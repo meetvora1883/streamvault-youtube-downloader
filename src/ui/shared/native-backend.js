@@ -313,7 +313,7 @@
   };
   async function config() {
     let free = null; try { free = (await plugin.storageInfo()).free; } catch { }
-    return { version: '3.16.0', ffmpeg: true, js_runtime: engine.jsRuntime, po_token_server: !!engine.poTokenServer, aria2c_ready: !!engine.aria2cReady, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, auth_mode: settings.auth_mode || 'standard', cookies: engine.cookies, account_email: engine.accountEmail || '', last_verified: engine.lastVerified || 0, download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
+    return { version: '3.16.1', ffmpeg: true, js_runtime: engine.jsRuntime, po_token_server: !!engine.poTokenServer, aria2c_ready: !!engine.aria2cReady, local: false, admin: true, native: true, platform: 'android', retention_hours: 0, max_playlist: null, auth_mode: settings.auth_mode || 'standard', cookies: engine.cookies, account_email: engine.accountEmail || '', last_verified: engine.lastVerified || 0, download_dir: engine.downloadDir, download_subdir: engine.downloadSubdir, download_subdir_display: engine.downloadSubdirDisplay, free_bytes: free, free_h: free == null ? '—' : S.fmtBytes(free), ytdlp: engine.ytdlp };
   }
   const inFlightInfo = new Map();
   const normCacheUrl = (u) => {

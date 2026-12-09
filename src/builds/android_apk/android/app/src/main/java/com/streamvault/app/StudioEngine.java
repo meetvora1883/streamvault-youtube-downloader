@@ -1295,6 +1295,64 @@ public class StudioEngine extends Plugin {
     }
 
     @PluginMethod
+    public void fetchUrlText(final PluginCall call) {
+        final String urlStr = call.getString("url", "");
+        pool.execute(() -> {
+            java.net.HttpURLConnection conn = null;
+            try {
+                if (!isTrustedUpdateUrl(urlStr)) {
+                    call.reject("Untrusted update URL");
+                    return;
+                }
+                String curUrl = urlStr;
+                for (int hop = 0; hop < 6; hop++) {
+                    conn = (java.net.HttpURLConnection) new java.net.URL(curUrl).openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(20000);
+                    conn.setRequestProperty("User-Agent", "StreamVault-Updater");
+                    conn.setRequestProperty("Accept", "application/json, text/plain, */*");
+                    int code = conn.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        conn = null;
+                        if (loc == null || !isTrustedUpdateUrl(loc)) {
+                            call.reject("Redirected to untrusted host");
+                            return;
+                        }
+                        curUrl = loc;
+                        continue;
+                    }
+                    if (code != 200) {
+                        call.reject("HTTP " + code);
+                        return;
+                    }
+                    try (InputStream in = conn.getInputStream(); java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream()) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        int total = 0;
+                        while ((n = in.read(buf)) > 0) {
+                            total += n;
+                            if (total > 2 * 1024 * 1024) throw new Exception("Manifest too large");
+                            bos.write(buf, 0, n);
+                        }
+                        JSObject o = new JSObject();
+                        o.put("text", bos.toString("UTF-8"));
+                        call.resolve(o);
+                        return;
+                    }
+                }
+                call.reject("Too many redirects");
+            } catch (Exception e) {
+                call.reject(message(e));
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    @PluginMethod
     public void downloadAndVerifyUpdate(final PluginCall call) {
         final String urlStr = call.getString("url", "");
         final String rawName = call.getString("filename", "StreamVault-Android.apk");
